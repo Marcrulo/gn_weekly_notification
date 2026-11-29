@@ -28,7 +28,8 @@ import re
 import smtplib
 import sys
 from email.message import EmailMessage
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from email.utils import formataddr, parseaddr
 from pathlib import Path
 
@@ -46,9 +47,10 @@ MAIL_FROM = SMTP_USER  # Gmail rewrites From to the authenticated account anyway
 # One person per line; '#' starts a comment. Edit this file to change the list.
 RECIPIENTS_FILE = Path(__file__).resolve().parent / "recipients.txt"
 
-# An approved draft older than this is refused: a Sunday issue approved on
-# Wednesday would be stale (wrong week, old share price).
-MAX_DRAFT_AGE_DAYS = 2
+# A review round (draft, reject, redraft ...) ends at the first Tuesday 00:00
+# Copenhagen time after it started: a Sunday round runs all Sunday and Monday.
+# After that nothing is sent and no new draft is made.
+COPENHAGEN = ZoneInfo("Europe/Copenhagen")
 
 # ---------------------------------------------------------------------------
 
@@ -153,30 +155,41 @@ def send_each(mails: list[tuple[str, str, str, str, str]],
 # --- Drafts ----------------------------------------------------------------
 
 
+def round_deadline(started: date) -> datetime:
+    """Tuesday 00:00 in Copenhagen after the day the round started."""
+    days = (1 - started.weekday()) % 7 or 7
+    return datetime.combine(started + timedelta(days=days), datetime.min.time(), COPENHAGEN)
+
+
+def round_is_open(started: date, now: datetime | None = None) -> bool:
+    return (now or datetime.now(COPENHAGEN)) < round_deadline(started)
+
+
 def save_draft(issue: newsletter.Issue, path: Path | str) -> None:
     Path(path).write_bytes(pickle.dumps(issue))
 
 
-def load_draft(path: Path | str, today: date | None = None) -> newsletter.Issue:
+def load_draft(path: Path | str, now: datetime | None = None) -> newsletter.Issue:
     """The issue that was previewed and approved. Only ever a file this repo's
     own workflow wrote (pickle runs code from what it loads)."""
     issue = pickle.loads(Path(path).read_bytes())
-    age = ((today or date.today()) - issue.when).days
-    if age > MAX_DRAFT_AGE_DAYS:
-        raise SystemExit(f"Refusing to send: the draft is from {issue.when}, {age} days ago "
-                         f"(more than {MAX_DRAFT_AGE_DAYS}). Build a new one.")
+    if not round_is_open(issue.when, now):
+        raise SystemExit(f"Refusing to send: the review round that started {issue.when} "
+                         f"ended {round_deadline(issue.when):%A %d %B %H:%M}. Nothing was sent.")
     return issue
 
 
-def preview_banner(text: str, html: str, review_url: str | None) -> tuple[str, str]:
+def preview_banner(text: str, html: str, review_url: str | None,
+                   note: str = "") -> tuple[str, str]:
     """Mark a preview mail as one, with a link to where it is approved."""
+    note = f" {note}" if note else ""
     where = f" Approve or reject it here: {review_url}" if review_url else ""
-    text = f"[PREVIEW - not sent to the list yet.{where}]\n\n{text}"
+    text = f"[PREVIEW - not sent to the list yet.{note}{where}]\n\n{text}"
     link = (f' <a href="{html_lib.escape(review_url)}" style="color:#5b3a00;font-weight:bold;">'
             f"Approve or reject it here</a>." if review_url else "")
     banner = ('<div style="background:#ffe08a;color:#3d2a00;padding:12px 16px;'
               'font-family:Arial,sans-serif;font-size:14px;text-align:center;">'
-              f"<b>PREVIEW</b> - not sent to the list yet.{link}</div>")
+              f"<b>PREVIEW</b> - not sent to the list yet.{html_lib.escape(note)}{link}</div>")
     html = re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + banner, html, count=1)
     return text, html
 
@@ -196,11 +209,22 @@ def main(argv: list[str] | None = None) -> int:
                         "(needs --to; records nothing)")
     parser.add_argument("--from-draft", metavar="PATH",
                         help="send the issue saved with --save-draft instead of building a new one")
+    parser.add_argument("--round-date", metavar="YYYY-MM-DD", type=date.fromisoformat,
+                        help="the day the review round started (default: today); fixes the "
+                        "week and the deadline for every redraft in the round")
+    parser.add_argument("--minimal", action="store_true",
+                        help="only the stock and papers, with plain words and no model "
+                        "(the draft after three rejections)")
     args = parser.parse_args(argv)
     if args.save_draft and not args.to:
         parser.error("--save-draft is a preview: give --to with your own address")
     if args.save_draft and args.from_draft:
         parser.error("--save-draft and --from-draft do not go together")
+    if args.from_draft and (args.minimal or args.round_date):
+        parser.error("--from-draft sends the saved issue as it is")
+    if args.save_draft and args.round_date and not round_is_open(args.round_date):
+        raise SystemExit(f"The review round that started {args.round_date} has ended: "
+                         "no new draft.")
 
     # --to is for testing: those addresses only, matched to a name from
     # recipients.txt where one is listed there.
@@ -214,8 +238,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_draft:
         issue = load_draft(args.from_draft)
         print(f"Sending the approved draft from {issue.when}.")
+    elif args.minimal:
+        issue = newsletter.minimal(history, today=args.round_date)
     else:
-        issue = newsletter.gather(history)
+        issue = newsletter.gather(history, today=args.round_date)
     if args.save_draft:
         save_draft(issue, args.save_draft)
         print(f"Saved the draft to {args.save_draft}.")
@@ -242,7 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     def render(name: str) -> tuple[str, str]:
         text, html = newsletter.text(issue, name), newsletter.html(issue, name)
         if args.save_draft:
-            text, html = preview_banner(text, html, os.environ.get("REVIEW_URL"))
+            text, html = preview_banner(text, html, os.environ.get("REVIEW_URL"),
+                                        os.environ.get("PREVIEW_NOTE", ""))
         return text, html
 
     send_each([(name, address, subject, *render(name)) for name, address in to],

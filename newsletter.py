@@ -43,6 +43,7 @@ class Words:
     greeting: str
     letter: str
     farewell: str
+    signature: str = SIGNATURE
 
     def greet(self, name: str | None) -> str:
         return self.greeting.replace(PLACEHOLDER, name or DEFAULT_NAME)
@@ -80,6 +81,24 @@ def gather(history: dict[str, list], today: date | None = None) -> Issue:
     )
     issue.words = write(issue)
     return issue
+
+
+# The last resort, after three rejected drafts: no AI-fred, comic or joke.
+MINIMAL_WORDS = Words(
+    greeting=f"Good evening, {PLACEHOLDER}.",
+    letter=(f"{AUTHOR} is not here today, but the GN share price and this week's "
+            "machine learning papers are below, as usual."),
+    farewell="Have a good week.",
+    signature="The newsletter",
+)
+
+
+def minimal(history: dict[str, list], today: date | None = None) -> Issue:
+    """Just the stock and the papers, with plain words. Needs no model."""
+    today = today or date.today()
+    return Issue(when=today, stock=sources.stock(),
+                 papers=sources.papers(set(history["papers"]), today=today),
+                 comic=None, joke=None, words=MINIMAL_WORDS)
 
 
 def record(issue: Issue, history: dict[str, list]) -> dict[str, list]:
@@ -273,7 +292,7 @@ def text(issue: Issue, name: str | None) -> str:
         out += ["", "== JOKE =="] + [f"  {line}" for line in issue.joke.setup.splitlines()]
         if issue.joke.delivery:
             out.append(f"  ... {issue.joke.delivery}")
-    out += ["", "", w.farewell, "", f"— {SIGNATURE}"]
+    out += ["", "", w.farewell, "", f"— {w.signature}"]
     return "\n".join(out) + "\n"
 
 
@@ -450,7 +469,7 @@ def html(issue: Issue, name: str | None, embedded: bool = True) -> str:
   <div style="font-size:15px;line-height:1.6;color:{BODY};font-style:italic;">
     {escape(w.farewell)}</div>
   <div style="font-family:{SERIF};font-size:18px;color:{INK};font-style:italic;padding-top:14px;">
-    &mdash; {escape(SIGNATURE)}</div>
+    &mdash; {escape(w.signature)}</div>
 </td></tr>
 
 </table>

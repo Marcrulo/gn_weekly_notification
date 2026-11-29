@@ -7,7 +7,7 @@ import re
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -377,6 +377,10 @@ class TestRender(unittest.TestCase):
         self.assertEqual(history, {"jokes": [1, 7], "papers": ["2611.12345"], "xkcd": [329]})
 
 
+def at(*parts):
+    return datetime(*parts, tzinfo=notify.COPENHAGEN)
+
+
 class TestDrafts(unittest.TestCase):
     def path(self):
         handle = tempfile.NamedTemporaryFile(suffix=".pickle", delete=False)
@@ -387,16 +391,38 @@ class TestDrafts(unittest.TestCase):
     def test_draft_round_trips_exactly(self):
         path = self.path()
         notify.save_draft(issue(), path)
-        loaded = notify.load_draft(path, today=date(2026, 11, 22))
+        loaded = notify.load_draft(path, now=at(2026, 11, 22, 9))
         self.assertEqual(newsletter.html(loaded, "Dr. Bott"), newsletter.html(issue(), "Dr. Bott"))
         self.assertEqual(loaded.comic.image, b"PNGDATA")
 
-    def test_draft_accepted_two_days_late_refused_after(self):
+    def test_round_runs_until_tuesday_midnight_copenhagen(self):
         path = self.path()
-        notify.save_draft(issue(), path)  # built Sunday 22 Nov
-        notify.load_draft(path, today=date(2026, 11, 24))
+        notify.save_draft(issue(), path)  # a round started Sunday 22 Nov
+        notify.load_draft(path, now=at(2026, 11, 23, 23, 59))
         with self.assertRaises(SystemExit):
-            notify.load_draft(path, today=date(2026, 11, 25))
+            notify.load_draft(path, now=at(2026, 11, 24, 0, 0))
+
+    def test_round_deadline_is_the_next_tuesday(self):
+        for started, tuesday in ((22, 24), (23, 24), (24, 1), (28, 1)):  # Sun, Mon, Tue, Sat
+            deadline = notify.round_deadline(date(2026, 11, started))
+            self.assertEqual((deadline.weekday(), deadline.day, deadline.hour), (1, tuesday, 0))
+
+    def test_minimal_issue_has_only_stock_and_papers(self):
+        bare = issue(words=newsletter.MINIMAL_WORDS)
+        bare.comic = bare.joke = None
+        html, text = newsletter.html(bare, "Dr. Bott"), newsletter.text(bare, "Dr. Bott")
+        self.assertIn("AI-fred is not here today, but", html)
+        self.assertIn("ML papers of the week", html)
+        self.assertNotIn(">xkcd<", html)
+        self.assertNotIn("Joke of the week", html)
+        self.assertIn("— The newsletter", text)
+        self.assertNotIn("— AI-fred", text)
+
+    def test_preview_note_is_shown(self):
+        text, html = notify.preview_banner("Hi", newsletter.html(issue(), "x"), None,
+                                           "Draft 2 of 4.")
+        self.assertIn("Draft 2 of 4.", text)
+        self.assertIn("Draft 2 of 4.", html)
 
     def test_preview_is_marked_and_links_to_review(self):
         text, html = notify.preview_banner("Hi", newsletter.html(issue(), "x"),
