@@ -1,9 +1,29 @@
 {
   "jokes": [
-    258
+    258,
+    122
   ],
-  "papers": [],
+  "papers": [
+    "2611.29897",
+    "2611.34051",
+    "2611.34232"
+  ],
   "xkcd": [
-    2464
+    2464,
+    2453
+  ],
+  "news": [
+    "50611576",
+    "50615308",
+    "50609685",
+    "50660180",
+    "50627340"
+  ],
+  "tools": [
+    "github:alesha-pro/llm.asm",
+    "github:nexu-io/opengame",
+    "github:DeadInternetStudios/100x-engineer-skill",
+    "hn:50611593",
+    "hn:50670443"
   ]
 }
