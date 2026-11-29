@@ -171,16 +171,43 @@ class TestStock(Stubbed):
                   (date(2026, 11, 16), 104.0), (date(2026, 11, 17), None), (date(2026, 11, 18), 95.0)]
         self.stub(lambda url: yahoo(points))
         s = sources.stock()
+        self.assertEqual((s.name, s.exchange), ("GN Store Nord", "Nasdaq Copenhagen: GN"))
         self.assertEqual(len(s.month), 4)
         self.assertEqual([d.day for d, _ in s.week], [16, 18])
         self.assertEqual(s.previous_close, 100.0)
         self.assertAlmostEqual(s.change_pct, -5.0)
 
-    def test_chart_highlights_only_the_latest_week(self):
-        html = newsletter._stock_html(issue().stock)
-        self.assertEqual(html.count(f"background:{newsletter.PAST};"), 1)
-        self.assertEqual(html.count(f"background:{newsletter.UP};"), 1)
-        self.assertIn("+10.0%", html)
+    def test_every_listed_stock_in_order_and_a_failing_one_is_skipped(self):
+        points = [(date(2026, 11, 20), 100.0), (date(2026, 11, 27), 90.0)]
+
+        def fake(url):
+            if "AMP.MI" in url:
+                return yahoo(points)
+            if "BAD" in url:
+                raise OSError("down")
+            return yahoo([(date(2026, 11, 20), 100.0), (date(2026, 11, 27), 110.0)])
+        self.stub(fake)
+        listings = (*sources.STOCKS, sources.Listing("Broken", "BAD.X", "Nowhere"))
+        found = sources.stocks(listings)
+        self.assertEqual([s.name for s in found], ["GN Store Nord", "Amplifon"])
+        self.assertAlmostEqual(found[1].change_pct, -10.0)
+
+    def test_no_stocks_at_all_leaves_the_section_out(self):
+        self.stub(lambda url: (_ for _ in ()).throw(OSError("down")))
+        self.assertIsNone(sources.stocks())
+
+    def test_rows_are_green_up_and_red_down(self):
+        html = newsletter._stocks_html(issue().stocks)
+        self.assertRegex(html, rf'color:{newsletter.UP};[^>]*>▲ \+10\.00 \(\+10\.0%\)</td>')
+        self.assertRegex(html, rf'color:{newsletter.DOWN};[^>]*>▼ -1\.00 \(-10\.0%\)</td>')
+        self.assertIn("Amplifon", html)
+        self.assertIn("week to Fri 20 Nov", html)
+
+    def test_text_lists_each_stock_on_a_line(self):
+        text = newsletter.text(issue(), "x")
+        self.assertIn("== STOCKS, WEEK TO FRI 20 NOV ==", text)
+        self.assertRegex(text, r"GN Store Nord +110\.00 DKK  ▲ \+10\.00 \(\+10\.0%\)  Nasdaq Copenhagen: GN")
+        self.assertRegex(text, r"Amplifon +9\.00 EUR  ▼ -1\.00 \(-10\.0%\)  Borsa Italiana: AMP")
 
 
 def hn_hit(oid, title, points, url="https://x.dev/", comments=5):
@@ -210,6 +237,43 @@ class TestNewsAndTools(Stubbed):
         self.assertTrue(sources.is_ai("Old Nvidia tech demos", news=True))
         self.assertFalse(sources.is_ai("Old Nvidia tech demos"))
 
+    def test_more_ai_terms(self):
+        for title in ("Fine-tuning Qwen3 on a laptop", "Why RAG fails", "A new MoE model",
+                      "Running llama.cpp on a Pi", "Vibe coding considered harmful", "Claude Code study",
+                      "Prompt injection in the wild", "Small language models win", "Ternary Bonsai 2.5 27B",
+                      "Jev is probably Qwen3.5-35B-A3B", "Dario is hyping the dangers of OSS models",
+                      "Moat: OpenRouter replacement", "Google's new attention achieves comparable model quality"):
+            self.assertTrue(sources.is_ai(title), title)
+        self.assertTrue(sources.is_ai("Waymo expands to Denmark", news=True))
+        self.assertFalse(sources.is_ai("Waymo expands to Denmark"))
+
+    def test_machine_learning_in_general_counts(self):
+        for title in ("Speech enhancement for hearing aids with deep learning", "A gentle intro to XGBoost",
+                      "PyTorch 3.0", "YOLOv12 object detection", "Mamba-3 beats transformers",
+                      "Sparse autoencoders find features", "NeurIPS 2026 best papers",
+                      "Time series forecasting models compared", "Recommendation systems at Spotify",
+                      "Voice cloning scams", "Kaggle grandmaster interview", "Computer use agents"):
+            self.assertTrue(sources.is_ai(title), title)
+
+    def test_future_versions_match(self):
+        for title in ("GPT-7 rumours", "Claude Opus 6", "Gemini 3.5 Pro", "Qwen4-72B", "Llama-5 Scout",
+                      "o3 pro pricing", "AlphaFold 4"):
+            self.assertTrue(sources.is_ai(title), title)
+
+    def test_no_ai_in_everyday_words(self):
+        for title in ("Rag doll physics in Godot", "The attention economy", "Prompt delivery",
+                      "A sonnet a day", "Moe Szyslak tribute", "Startup raises $27B", "1Password incident",
+                      "Use su without a password", "Granite countertops", "SpaceX Falcon 9 launch",
+                      "O2 network outage", "He was adept at chess", "Jules Verne", "My windsurf trip"):
+            self.assertFalse(sources.is_ai(title, news=True), title)
+
+    def test_show_hn_and_sensitive_titles_are_not_news(self):
+        hits = [hn_hit("1", "Show HN: An AI agent for diffs", 900),
+                hn_hit("2", "States sue to stop Grok generating revenge porn", 800),
+                hn_hit("3", "OpenAI ships a device", 700)]
+        self.stub(lambda url, **k: {"hits": hits})
+        self.assertEqual([n.id for n in sources.news(set())], ["3"])
+
     def test_ai_words_are_whole_words(self):
         self.assertTrue(sources.is_ai("New AI model"))
         self.assertTrue(sources.is_ai("OpenAI's GPT-6"))
@@ -231,6 +295,19 @@ class TestNewsAndTools(Stubbed):
         self.assertEqual([t.id for t in found], ["github:a/two", "github:a/one", "hn:9", "hn:7"])
         self.assertEqual((found[2].name, found[2].description), ("Patchy", "an AI agent for diffs"))
         self.assertEqual(found[3].name, "Quill")
+
+    def test_one_failing_topic_skips_only_that_topic(self):
+        def fake(url, headers=None):
+            if "github" in url:
+                if "topic%3Allm+" in url:
+                    raise OSError("rate limited")
+                if "topic%3Aai+" in url:
+                    return {"items": [{"full_name": "a/one", "stargazers_count": 5,
+                                       "html_url": "https://github.com/a/one", "description": "d"}]}
+                return {"items": []}
+            return {"hits": []}
+        self.stub(fake)
+        self.assertEqual([t.id for t in sources.tools(set())], ["github:a/one"])
 
     def test_tools_survive_one_source_failing(self):
         def fake(url, headers=None):
@@ -294,7 +371,10 @@ class TestPaperSources(Stubbed):
 def issue(words=None):
     return newsletter.Issue(
         date(2026, 11, 22),
-        sources.Stock("GN", "DKK", [(date(2026, 11, 13), 100.0), (date(2026, 11, 20), 110.0)], 1),
+        [sources.Stock("GN Store Nord", "DKK", [(date(2026, 11, 13), 100.0), (date(2026, 11, 20), 110.0)], 1,
+                       "Nasdaq Copenhagen: GN"),
+         sources.Stock("Amplifon", "EUR", [(date(2026, 11, 13), 10.0), (date(2026, 11, 20), 9.0)], 1,
+                       "Borsa Italiana: AMP")],
         [sources.Paper("2611.12345", "Paper <one>", "Sum.", 9,
                        list_url="https://huggingface.co/papers/week/2026-W47")],
         sources.Comic(329, "Turing Test", "https://imgs.xkcd.com/comics/turing_test.png", "alt",
@@ -356,12 +436,18 @@ class TestAIfred(unittest.TestCase):
         self.assertEqual(words.greet("Dr. Bott"), "Ah, Dr. Bott and .")
         self.assertNotIn(PLACEHOLDER, words.letter)
 
-    def test_long_intro_is_cut_to_two_sentences(self):
+    def test_long_intro_is_cut_to_one_sentence(self):
         words = newsletter.write(issue(), call=reply(
             greeting=f"Hi {PLACEHOLDER}", letter="One. Two! Three? Four.", farewell="A. B. C. D."))
-        self.assertTrue(words.letter.startswith("One. Two!"))
-        self.assertNotIn("Three", words.letter)
+        self.assertEqual(words.letter, f"One. {EMOJI}")  # the emoji is added when missing
         self.assertEqual(words.farewell, "A. B. C.")
+
+    def test_intro_is_one_paragraph_at_body_size(self):
+        html = newsletter.html(issue(), "Dr. Bott")
+        self.assertRegex(html, r'<div style="font-size:15px;[^"]*">\s*Good evening, Dr. Bott\. '
+                               r'Hello &amp; welcome\.</div>')
+        self.assertTrue(newsletter.text(issue(), "Dr. Bott").startswith(
+            "Good evening, Dr. Bott. Hello & welcome.\n"))
 
     def test_greeting_is_cut_to_one_sentence(self):
         words = newsletter.write(issue(), call=reply(
@@ -395,7 +481,7 @@ class TestRender(unittest.TestCase):
 
     def test_missing_sections_are_left_out(self):
         bare = issue()
-        bare.stock = bare.papers = bare.comic = bare.joke = None
+        bare.stocks = bare.papers = bare.comic = bare.joke = None
         html = newsletter.html(bare, "x")
         self.assertNotIn("xkcd", html)
         self.assertIn("Farewell", html)
@@ -404,7 +490,7 @@ class TestRender(unittest.TestCase):
         # Sunday 22/11/2026 closes ISO week 47; the issue opens week 48.
         self.assertEqual(newsletter.subject(issue()), f"{EMOJI} AI-fred's weekly · Week 48")
 
-    SECTIONS = ("Canteen menu · week 49", "GN · Nasdaq Copenhagen: GN", "AI &amp; tech news",
+    SECTIONS = ("Canteen menu · week 49", "Stocks this week", "AI &amp; tech news",
                 "New AI tools", "ML papers of the week", "Joke of the week", ">xkcd<")
 
     def test_sections_come_in_order_and_alternate(self):
@@ -420,7 +506,7 @@ class TestRender(unittest.TestCase):
 
     def test_xkcd_lands_on_white_without_a_hairline_when_a_section_is_missing(self):
         bare = issue()
-        bare.stock = None
+        bare.stocks = None
         html = newsletter.html(bare, "x")
         cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
         W, S = newsletter.WHITE, newsletter.SHADE
@@ -429,7 +515,7 @@ class TestRender(unittest.TestCase):
 
     def test_text_has_the_same_order(self):
         text = newsletter.text(issue(), "x")
-        heads = ("== CANTEEN MENU, WEEK 49", "== GN", "== AI & TECH NEWS", "== AI TOOLS",
+        heads = ("== CANTEEN MENU, WEEK 49", "== STOCKS", "== AI & TECH NEWS", "== AI TOOLS",
                  "== ML PAPERS", "== JOKE", "== XKCD")
         order = [text.index(h) for h in heads]
         self.assertEqual(order, sorted(order))

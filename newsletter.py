@@ -53,7 +53,7 @@ class Words:
 @dataclass
 class Issue:
     when: date
-    stock: sources.Stock | None
+    stocks: list[sources.Stock] | None
     papers: list[sources.Paper] | None
     comic: sources.Comic | None
     joke: sources.Joke | None
@@ -87,7 +87,7 @@ def _facts(history: dict[str, list], today: date) -> Issue:
     """The sections that are data, not taste: kept in the minimal issue too."""
     return Issue(
         when=today,
-        stock=sources.stock(),
+        stocks=sources.stocks(),
         papers=sources.papers(set(history["papers"]), today=today),
         comic=None,
         joke=None,
@@ -100,7 +100,7 @@ def _facts(history: dict[str, list], today: date) -> Issue:
 # The last resort, after three rejected drafts: no AI-fred, comic or joke.
 MINIMAL_WORDS = Words(
     greeting=f"Good evening, {PLACEHOLDER}.",
-    letter=(f"{AUTHOR} is not here today, but the canteen menu, the GN share price "
+    letter=(f"{AUTHOR} is not here today, but the canteen menu, the share prices "
             "and this week's AI news, tools and papers are below, as usual."),
     farewell="Have a good week.",
     signature="The newsletter",
@@ -147,10 +147,10 @@ Write three pieces, in that voice, new every week - never reuse a stock line:
 - greeting: one short, theatrical opening line addressed to the reader. Write
   the literal token {PLACEHOLDER} where their name goes, exactly once. Do not
   add a title such as Mr. or Sir before it: the name already carries one.
-- letter: a short intro of at most two short sentences, under 35 words, presenting
-  the issue as a butler presents a tray. Keep it general: do not mention any
+- letter: ONE short sentence, under 20 words, presenting the issue as a butler
+  presents a tray. It follows the greeting in the same paragraph. Keep it general: do not mention any
   numbers, share prices, papers, comics or jokes - the reader finds those below.
-  The sections are the canteen menu for the coming week, GN's share price, AI
+  The sections are the canteen menu for the coming week, a few share prices, AI
   and tech news, new AI tools, popular machine learning papers this week, a
   joke and a comic strip.
 - farewell: two or three sentences, under 60 words. The newsletter arrives on
@@ -257,7 +257,7 @@ def _sentences(text: str, limit: int) -> str:
 
 def _repair(words: Words) -> Words:
     """Fix the slips a small model makes, rather than throwing its work away."""
-    words = Words(_sentences(words.greeting, 1), _sentences(words.letter, 2),
+    words = Words(_sentences(words.greeting, 1), _sentences(words.letter, 1),
                   _sentences(words.farewell, 3))
     greeting = words.greeting
     # Normalise "{ name }", "{NAME}" etc., then make sure there is exactly one.
@@ -286,7 +286,7 @@ def subject(issue: Issue) -> str:
 
 def text(issue: Issue, name: str | None) -> str:
     w = issue.words
-    out = [w.greet(name), "", w.letter]
+    out = [f"{w.greet(name)} {w.letter}"]
     if issue.menu:
         m = issue.menu
         out += ["", f"== CANTEEN MENU, WEEK {m.number} ({MENU_PLACE}) =="]
@@ -295,15 +295,12 @@ def text(issue: Issue, name: str | None) -> str:
             out += [f"    - {'[' + '/'.join(d.tags) + '] ' if d.tags else ''}{d.title}"
                     for d in day.dishes]
         out.append(f"  Full menu: {MENU_LINK}")
-    if issue.stock:
-        s = issue.stock
-        out += ["", f"== {s.name.upper()} ({sources.STOCK_LABEL}) =="]
-        (first_day, first), (_, last) = s.month[0], s.month[-1]
-        out.append(f"  Month: {first:.2f} on {first_day:%d/%m} -> {last:.2f} {s.currency} "
-                   f"({100 * (last - first) / first:+.1f}%)")
-        out.append("  Latest week:")
-        out += [f"  {d:%a %d/%m}  {close:8.2f} {s.currency}" for d, close in s.week]
-        out.append(f"  Week: {s.change:+.2f} ({s.change_pct:+.1f}%)")
+    if issue.stocks:
+        out += ["", f"== STOCKS, {_stocks_period(issue.stocks).upper()} =="]
+        width = max(len(s.name) for s in issue.stocks)
+        for s in issue.stocks:
+            out.append(f"  {s.name:<{width}}  {s.month[-1][1]:9.2f} {s.currency:<3}  "
+                       f"{_arrow(s)} {s.change:+.2f} ({s.change_pct:+.1f}%)  {s.exchange}")
     if issue.news:
         out += ["", "== AI & TECH NEWS =="]
         for n in issue.news:
@@ -353,61 +350,37 @@ def _section(label: str, inner: str, background: str, rule: bool = False) -> str
             f"{_heading(label)}{inner}</td></tr>")
 
 
-CHART_HEIGHT = 110  # px of the tallest bar
-PAST, BAND = "#d6d3dd", "#f4f3f6"  # earlier days' bars; the latest week's backdrop
+def _arrow(s: sources.Stock) -> str:
+    return "▲" if s.change >= 0 else "▼"
 
 
-def _stock_html(s: sources.Stock, band: str = BAND) -> str:
-    """A month of closes as a column chart, with the latest week highlighted.
+def _stocks_period(stocks: list[sources.Stock]) -> str:
+    """'week to Fri 27 Nov': the latest close shown, against the week before."""
+    last = max(s.month[-1][0] for s in stocks)
+    return f"week to {last:%a %d %b}"
 
-    Built from table cells and divs: Gmail renders neither SVG nor data-URI
-    images, and an external chart image would be blocked by default.
-    """
-    color = UP if s.change >= 0 else DOWN
-    arrow = "&#9650;" if s.change >= 0 else "&#9660;"
-    closes = [c for _, c in s.month]
-    low, high = min(closes), max(closes)
-    cols, labels = [], []
-    for i, (day, close) in enumerate(s.month):
-        latest = i >= s.week_start
-        # Bars start a little above zero so the lowest day is still visible.
-        height = CHART_HEIGHT if high == low else round(
-            14 + (CHART_HEIGHT - 14) * (close - low) / (high - low))
-        tip = f"{day:%a %d/%m}: {close:.2f}"
-        cols.append(
-            f'<td valign="bottom" title="{tip}" style="padding:0 1px;height:{CHART_HEIGHT + 8}px;'
-            f'{f"background:{band};" if latest else ""}">'
-            f'<div style="height:{height}px;background:{color if latest else PAST};'
-            f'border-radius:2px 2px 0 0;font-size:0;line-height:0;">&nbsp;</div></td>'
+
+def _stocks_html(stocks: list[sources.Stock]) -> str:
+    """One row per stock: last close, and the week's change in green or red."""
+    rows = []
+    for i, s in enumerate(stocks):
+        color = UP if s.change >= 0 else DOWN
+        border = f"border-top:1px solid {RULE};" if i else ""
+        rows.append(
+            f'<tr><td style="{border}padding:9px 8px 9px 0;">'
+            f'<div style="font-size:15px;font-weight:700;color:{INK};">{escape(s.name)}</div>'
+            f'<div style="font-size:11px;color:{MUTED};">{escape(s.exchange)}</div></td>'
+            f'<td align="right" style="{border}padding:9px 12px 9px 0;font-size:14px;color:{BODY};'
+            f'white-space:nowrap;">{s.month[-1][1]:.2f} '
+            f'<span style="font-size:11px;color:{MUTED};">{escape(s.currency)}</span></td>'
+            f'<td align="right" style="{border}padding:9px 0;font-size:14px;font-weight:700;'
+            f'color:{color};white-space:nowrap;">{_arrow(s)} {s.change:+.2f} '
+            f"({s.change_pct:+.1f}%)</td></tr>"
         )
-        if latest:
-            labels.append(
-                f'<td style="background:{band};font-size:10px;color:{MUTED};text-align:center;'
-                f'padding:4px 0 2px;">{day:%a}<br><span style="color:{INK};font-weight:700;">'
-                f"{close:.0f}</span></td>"
-            )
-    past = s.week_start
-    label_row = (
-        f'<td colspan="{past}" style="font-size:11px;color:{MUTED};padding-top:4px;'
-        f'vertical-align:top;">{s.month[0][0]:%d %b}</td>' if past else ""
-    ) + "".join(labels)
-    month_pct = 100 * (closes[-1] - closes[0]) / closes[0]
-    return (
-        f'<div style="font-size:20px;font-weight:700;color:{INK};">{closes[-1]:.2f} '
-        f'<span style="font-size:13px;color:{MUTED};font-weight:400;">{escape(s.currency)}</span> '
-        f'<span style="font-size:14px;color:{color};font-weight:700;">{arrow} '
-        f"{s.change:+.2f} ({s.change_pct:+.1f}%)</span></div>"
-        f'<div style="font-size:12px;color:{MUTED};padding:2px 0 12px;">over the latest week, '
-        f"from {s.previous_close:.2f} &middot; {month_pct:+.1f}% over the month</div>"
-        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
-        f'style="table-layout:fixed;border-bottom:1px solid {RULE};">'
-        f'<tr>{"".join(cols)}</tr></table>'
-        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
-        f'style="table-layout:fixed;"><tr>{label_row}</tr></table>'
-        f'<div style="font-size:11px;color:{MUTED};padding-top:6px;">'
-        f'High {high:.2f} &middot; Low {low:.2f} &middot; '
-        f'<span style="color:{color};font-weight:700;">&#9632;</span> latest week</div>'
-    )
+    return (f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">'
+            f'{"".join(rows)}</table>'
+            f'<div style="font-size:11px;color:{MUTED};padding-top:6px;">Close and change over the '
+            f"{escape(_stocks_period(stocks))}, against the close the week before.</div>")
 
 
 def _papers_html(papers: list[sources.Paper]) -> str:
@@ -518,11 +491,8 @@ def html(issue: Issue, name: str | None, embedded: bool = True) -> str:
     if issue.menu:
         parts.append((f"Canteen menu · week {issue.menu.number}",
                       lambda bg: _menu_html(issue.menu), None))
-    if issue.stock:
-        # The chart's latest-week band must stand out from the section behind it.
-        parts.append((f"{issue.stock.name} · {sources.STOCK_LABEL}",
-                      lambda bg: _stock_html(issue.stock, band=SHADE if bg == WHITE else WHITE),
-                      None))
+    if issue.stocks:
+        parts.append(("Stocks this week", lambda bg: _stocks_html(issue.stocks), None))
     if issue.news:
         parts.append(("AI & tech news", lambda bg: _news_html(issue.news), None))
     if issue.tools:
@@ -561,10 +531,8 @@ def html(issue: Issue, name: str | None, embedded: bool = True) -> str:
     {AUTHOR}&rsquo;s <span style="font-style:italic;">Weekly</span></div>
   <div style="font-size:11px;font-weight:700;color:{MUTED};letter-spacing:.14em;
               text-transform:uppercase;padding-top:6px;">Week {issue.week}</div>
-  <div style="font-family:{SERIF};font-size:20px;color:{INK};padding-top:22px;line-height:1.4;">
-    {escape(w.greet(name))}</div>
-  <div style="font-size:15px;line-height:1.6;color:{BODY};padding-top:8px;">
-    {escape(w.letter)}</div>
+  <div style="font-size:15px;line-height:1.6;color:{BODY};padding-top:18px;">
+    {escape(w.greet(name))} {escape(w.letter)}</div>
 </td></tr>
 
 {sections}

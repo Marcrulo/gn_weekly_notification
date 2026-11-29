@@ -89,12 +89,26 @@ def joke(seen: set, url: str = JOKE_URL, attempts: int = 5) -> Joke | None:
         return None
 
 
-# --- Stock -----------------------------------------------------------------
+# --- Stocks ----------------------------------------------------------------
 
-STOCK_SYMBOL = "GN.CO"  # GN Store Nord on Nasdaq Copenhagen (Yahoo's ticker)
-# How the stock is named in the mail. Not "GN.CO": mail clients turn that into
-# a link to the gn.co website.
-STOCK_LABEL = "Nasdaq Copenhagen: GN"
+
+@dataclass(frozen=True)
+class Listing:
+    name: str  # how the mail names the company
+    symbol: str  # Yahoo's ticker
+    # Shown next to the name. Never the bare ticker: mail clients turn "GN.CO"
+    # into a link to the gn.co website.
+    exchange: str
+
+
+# The stocks in the newsletter, in this order. To add one, add a line with
+# its Yahoo ticker from finance.yahoo.com - e.g. SOON.SW is Sonova in Zurich,
+# DEMANT.CO is Demant in Copenhagen.
+STOCKS = (
+    Listing("GN Store Nord", "GN.CO", "Nasdaq Copenhagen: GN"),
+    Listing("Amplifon", "AMP.MI", "Borsa Italiana: AMP"),
+)
+# A month, so the close before the latest week is there even after a holiday.
 STOCK_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1mo&interval=1d"
 
 
@@ -104,6 +118,7 @@ class Stock:
     currency: str
     month: list[tuple[date, float]]  # every close in the last month, oldest first
     week_start: int  # index into `month` of the latest week's first trading day
+    exchange: str = ""
 
     @property
     def week(self) -> list[tuple[date, float]]:
@@ -124,9 +139,11 @@ class Stock:
         return 100 * self.change / self.previous_close
 
 
-def stock(symbol: str = STOCK_SYMBOL) -> Stock | None:
+def stock(listing: Listing = STOCKS[0]) -> Stock | None:
+    """One stock's latest week, or None if Yahoo has nothing usable."""
     try:
-        result = _get_json(STOCK_URL.format(symbol=urllib.parse.quote(symbol)))["chart"]["result"][0]
+        url = STOCK_URL.format(symbol=urllib.parse.quote(listing.symbol))
+        result = _get_json(url)["chart"]["result"][0]
         meta = result["meta"]
         closes = [
             (datetime.fromtimestamp(ts, timezone.utc).date(), close)
@@ -141,14 +158,21 @@ def stock(symbol: str = STOCK_SYMBOL) -> Stock | None:
         if start == 0:
             raise LookupError("no close before the latest week to compare with")
         return Stock(
-            name=meta.get("shortName") or symbol,
+            name=listing.name,
             currency=meta.get("currency", ""),
             month=closes,
             week_start=start,
+            exchange=listing.exchange,
         )
     except Exception as error:  # noqa: BLE001
-        _warn("Stock", error)
+        _warn(f"Stock {listing.name}", error)
         return None
+
+
+def stocks(listings: tuple[Listing, ...] = STOCKS) -> list[Stock] | None:
+    """Every listed stock that could be fetched; None if none could."""
+    found = [s for s in map(stock, listings) if s]
+    return found or None
 
 
 # --- Papers ----------------------------------------------------------------
@@ -327,25 +351,156 @@ def menu(today: date | None = None):
 # --- AI news and tools -----------------------------------------------------
 
 # Hacker News, through Algolia's documented public search API: the week's
-# most-upvoted stories, kept to the ones about AI.
+# most-upvoted stories, kept to the ones about AI or machine learning.
 HN_SEARCH = "https://hn.algolia.com/api/v1/search"
 HN_ITEM = "https://news.ycombinator.com/item?id={id}"
 GITHUB_SEARCH = "https://api.github.com/search/repositories"
-# New repos under any of these topics count as AI tools. GitHub's search cannot
-# OR topics in one query, so each is its own request (5 of the 10 a minute
-# GitHub allows without a token; the workflow passes its token anyway).
-TOOL_TOPICS = ("llm", "ai-agents", "generative-ai", "mcp", "ai")
+# New repos under any of these GitHub topics count as AI/ML tools. GitHub's
+# search cannot OR topics, so each is its own request: keep this under 30, the
+# searches a minute GitHub allows with the workflow's token. A topic that fails
+# is skipped. Broad topics first; the rest catch tools the broad ones miss.
+TOOL_TOPICS = (
+    # broad
+    "ai", "artificial-intelligence", "machine-learning", "deep-learning", "llm",
+    "large-language-models", "generative-ai",
+    # agents and LLM apps
+    "ai-agents", "agentic-ai", "mcp", "rag", "claude-code", "ai-tools", "local-llm",
+    # building and running models
+    "pytorch", "transformers", "fine-tuning", "llm-inference", "mlops", "vector-database",
+    # fields of ML
+    "computer-vision", "nlp", "speech-recognition", "text-to-speech", "audio-processing",
+    "diffusion-models", "reinforcement-learning", "robotics",
+)
 WEEK = timedelta(days=7)
 
-_AI = (r"AI|AGI|LLMs?|GPT[\w.-]*|ChatGPT|OpenAI|Anthropic|Claude|Gemini|DeepMind|Copilot"
-       r"|Llama|Mistral|Qwen|DeepSeek|GLM[\w.-]*|Grok|xAI|Hugging ?Face|machine learning"
-       r"|neural|transformers?|diffusion|inference|agentic|agents?|chatbots?|vibe.coding")
-AI_WORDS = re.compile(rf"\b({_AI})\b", re.IGNORECASE)
-# News about the companies behind AI counts as AI news; a tool merely naming
-# one ("old Nvidia tech demos") is not an AI tool.
-AI_NEWS_WORDS = re.compile(rf"\b({_AI}|Nvidia)\b", re.IGNORECASE)
+# What makes a title "about AI or ML". Matched as whole words, any case, in the
+# title only. Written to catch what is coming, not just this week: model
+# families match any version (GPT-7, Claude 6, Qwen4...), and whole fields of
+# ML are covered, not only LLMs. Each entry is a regex; add to whichever group
+# fits. Ambiguous everyday words (attention, prompt, cursor, sonnet, whisper,
+# tokens, chroma, continue) are left out on purpose, or only count in an AI
+# phrase. Short acronyms that are also words (RAG, MoE) count only in
+# capitals: (?-i:...).
+_V = r"[\w.-]*"  # any version suffix: GPT-5.2, Llama-4-Scout, Qwen3.5-35B-A3B
+AI_TERMS = {
+    "general": [
+        r"AI", r"AGI", r"(?-i:ASI)", r"GenAI", r"artificial (general )?intelligence",
+        r"superintelligen(ce|t)", r"machine[- ]learning", r"(?-i:ML)", r"deep[- ]learning",
+        r"neural( net(work)?s?)?", r"generative", r"multimodal", r"data science",
+        r"(large |small |vision |frontier |foundation |reasoning |language |world |OSS |open |local "
+        r"|diffusion |embedding |speech |audio |video |image |weather |protein )models?",
+        r"models?('s)? (quality|capabilities|weights|training|release|card)",
+        # A model size: 27B, 3.5B, 35B-A3B - but not money ($27B).
+        r"(?-i:(?<![$€£.\d])\d{1,4}(\.\d+)?B(-A\d+B)?)",
+        r"[LSV]LMs?", r"LLM\w*", r"(?-i:VLAs?)", r"open[- ]weights?",
+        r"training (data|runs?|compute)", r"synthetic data", r"datasets?", r"scaling laws?",
+        r"test[- ]time (compute|scaling|training)", r"pre-?training", r"post-?training",
+        r"AI (safety|policy|act|regulation|bubble|slop|art|music|video|search|PC|chips?)",
+    ],
+    "labs, companies and people": [
+        r"OpenAI", r"Anthropic", r"DeepMind", r"Meta AI", r"(?-i:FAIR)", r"Mistral", r"Cohere",
+        r"xAI", r"Hugging ?Face", r"Perplexity", r"Stability AI", r"Midjourney", r"Runway(ML)?",
+        r"Character\.ai", r"Scale AI", r"Groq", r"Cerebras", r"SambaNova", r"CoreWeave",
+        r"Together AI", r"Fireworks AI", r"Replicate", r"Modal Labs", r"Lambda Labs",
+        r"Zhipu", r"Z\.ai", r"Moonshot AI", r"MiniMax", r"Baichuan", r"StepFun", r"01\.AI",
+        r"Safe Superintelligence", r"Thinking Machines", r"Sakana( AI)?", r"Black Forest Labs",
+        r"Allen (Institute for )?AI", r"AI2", r"EleutherAI", r"Nous Research", r"LAION",
+        r"Liquid AI", r"Reka AI", r"Inflection AI", r"Adept AI", r"Poolside AI", r"Magic\.dev",
+        r"Physical Intelligence", r"Figure AI", r"Skild( AI)?", r"World Labs", r"ElevenLabs",
+        r"Suno", r"Udio", r"Pika( Labs)?", r"Luma AI", r"Synthesia", r"Harvey AI",
+        r"OpenRouter", r"Unsloth", r"Kaggle",
+        r"(Dario )?Amodei", r"(Sam )?Altman", r"(Demis )?Hassabis", r"(Ilya )?Sutskever",
+        r"(Andrej )?Karpathy", r"(Yann )?LeCun", r"(Geoffrey )?Hinton", r"(Yoshua )?Bengio",
+        r"(Fei-Fei Li)", r"(Mustafa )?Suleyman", r"(Mira )?Murati", r"(Greg )?Brockman",
+        r"(Noam )?Shazeer", r"(Jan )?Leike", r"(Chris )?Olah", r"(Simon )?Willison",
+    ],
+    "models and products": [
+        rf"GPT{_V}", r"ChatGPT", r"Codex", r"(?-i:o[134](-(mini|pro|preview))?)",
+        rf"Claude{_V}( (Code|Opus|Sonnet|Haiku|Fable)( \d{_V})?)?", rf"Gemini{_V}", rf"Gemma{_V}",
+        r"Bard", r"Copilots?", rf"Llama{_V}", rf"Mixtral{_V}", rf"Qwen{_V}", rf"DeepSeek{_V}",
+        rf"GLM{_V}", rf"Grok{_V}", rf"Kimi{_V}", rf"Phi-\d{_V}", r"(?-i:ERNIE)", r"Hunyuan",
+        r"Doubao", rf"Nemotron{_V}", rf"Granite[- ]\d{_V}", rf"OLMo{_V}",
+        rf"Command[- ]R{_V}", r"Sora", rf"Veo ?\d*", r"DALL-?E", r"Imagen", r"Stable Diffusion",
+        rf"SDXL", rf"Flux[.-]\d{_V}", r"Midjourney", r"NotebookLM", r"Gemini CLI", r"Google Jules",
+        r"AlphaFold", r"AlphaGo", r"AlphaZero", r"AlphaEvolve", r"AlphaProof", r"GraphCast",
+        r"Segment Anything", rf"YOLO(v?\d+)?", r"Whisper\.cpp", r"faster-whisper",
+        r"(Cursor|Windsurf) (AI|IDE|editor|agent)", r"Aider", r"Cline", r"Devin AI",
+        r"Siri", r"Alexa", r"Apple Intelligence", r"Galaxy AI",
+    ],
+    "frameworks and tooling": [
+        r"PyTorch", r"TensorFlow", r"JAX", r"Keras", r"scikit-learn", r"sklearn", r"XGBoost",
+        r"LightGBM", r"CatBoost", r"spaCy", r"OpenCV", r"ONNX", r"TensorRT", r"OpenVINO",
+        r"Core ?ML", r"MLX", r"GGUF", r"GGML", r"safetensors", r"ExLlama\w*", r"llama\.cpp",
+        r"vLLM", r"SGLang", r"Ollama", r"LM Studio", r"LocalAI", r"Open WebUI", r"ComfyUI",
+        r"LangChain", r"LangGraph", r"LlamaIndex", r"DSPy", r"CrewAI", r"AutoGen", r"Haystack",
+        r"PEFT", r"(?-i:TRL)", r"Axolotl", r"DeepSpeed", r"Megatron", r"MLflow",
+        r"Weights (&|and) Biases", r"wandb", r"(?-i:MLOps)", r"LLMOps", r"Jupyter",
+        r"pgvector", r"FAISS", r"Pinecone", r"Weaviate", r"Qdrant", r"Milvus", r"LanceDB",
+        r"vector (databases?|search|stores?)", r"Triton (kernels?|Inference)",
+    ],
+    "techniques and research": [
+        r"transformers?", r"diffusion", r"flow matching", r"embeddings?", r"(?-i:RAG)",
+        r"retrieval[- ]augmented", r"fine-?tun(e|es|ed|ing)", r"LoRA", r"QLoRA",
+        r"quantiz(ation|ed|ing)", r"distill(ation|ed)", r"RLHF", r"(?-i:RLVR|DPO|GRPO|PPO)",
+        r"reinforcement learning", r"(self-|semi-|un)?supervised learning", r"contrastive learning",
+        r"transfer learning", r"federated learning", r"few-shot", r"zero-shot", r"in-context learning",
+        r"inference", r"tokeni[sz](ers?|ation)", r"context (windows?|engineering)",
+        r"chain[- ]of[- ]thought", r"reasoning (traces?|tokens?)", r"hallucinat\w*",
+        r"(mechanistic )?interpretability", r"sparse autoencoders?", r"alignment (research|tax)",
+        r"jailbreak\w*", r"prompt (injection|engineering)", r"system prompts?", r"evals?",
+        r"backprop\w*", r"gradient (descent|boosting)", r"mixture[- ]of[- ]experts", r"(?-i:MoE)",
+        r"state[- ]space models?", r"Mamba", r"RWKV", r"(?-i:KANs?)", r"(?-i:JEPA)",
+        r"convolutional", r"(?-i:CNNs?|RNNs?|LSTMs?|GANs?|VAEs?)", r"autoencoders?",
+        r"random forests?", r"decision trees?", r"recommend(er|ation) (systems?|engines?|algorithms?)",
+        r"anomaly detection", r"(time[- ]series )?forecasting models?", r"Bayesian (optimi[sz]ation|inference)",
+        r"world models?", r"embodied (AI|agents?)", r"sim-?to-?real",
+    ],
+    "fields: vision, speech, audio, language": [
+        r"computer vision", r"image (recognition|classification|generation|segmentation)",
+        r"object detection", r"(semantic |instance )?segmentation models?", r"facial recognition",
+        r"face recognition", r"(?-i:OCR)", r"text-to-(image|video|speech|music|3D)",
+        r"speech-to-(text|speech)", r"speech (recognition|synthesis|enhancement|models?)",
+        r"(?-i:ASR|TTS)", r"voice (cloning|clones?|assistants?|agents?|AI)", r"deepfakes?",
+        r"audio (generation|models?|separation|ML)", r"noise (suppression|cancell?ation) (AI|models?)",
+        r"source separation", r"keyword spotting", r"hearing aids? (AI|with AI)",
+        r"natural language processing", r"(?-i:NLP)", r"machine translation", r"sentiment analysis",
+    ],
+    "agents and coding": [
+        r"agents?", r"agentic", r"multi-agent", r"(?-i:MCP)", r"model context protocol",
+        r"(?-i:A2A)", r"computer[- ]use", r"browser agents?", r"vibe[- ]cod(e|ed|ing|ers?)",
+        r"coding (agents?|assistants?|models?)", r"chatbots?", r"AI[- ](assisted|generated|written|powered)",
+        r"agent (skills?|frameworks?|harness(es)?)", r"autocomplete (model|AI)",
+    ],
+    "benchmarks and venues": [
+        r"ImageNet", r"MNIST", r"CIFAR", r"MMLU\w*", r"SWE-bench\w*", r"ARC-AGI\w*", r"HumanEval",
+        r"GPQA", r"Humanity's Last Exam", r"LMArena", r"Chatbot Arena", r"Terminal-Bench",
+        r"NeurIPS", r"ICML", r"ICLR", r"CVPR", r"ICCV", r"ECCV", r"EMNLP", r"Interspeech",
+        r"ICASSP", r"AAAI",
+    ],
+}
+# Signals of AI *news* but not of an AI tool: "old Nvidia tech demos" or a
+# robot vacuum launch is not an AI tool, but GPU export rules are AI news.
+AI_NEWS_ONLY_TERMS = [
+    r"Nvidia", r"Jensen Huang", r"Lisa Su", r"GPUs?", r"TPUs?", r"NPUs?", r"LPUs?",
+    rf"[HB][12]\d0s?", r"GB[23]00", r"Blackwell", r"Vera Rubin", r"MI[34]\d\d\w*",
+    r"Trainium\d*", r"Inferentia\d*", r"Gaudi ?\d", r"CUDA", r"ROCm", r"HBM\d*",
+    r"(AI |GPU )?data ?cent(er|re)s?", r"supercomputers?", r"exaflops?",
+    r"chip export(s| controls?| rules?)", r"export controls?",
+    r"robot(s|ics)?", r"humanoids?", r"self-driving", r"autonomous (cars?|vehicles?|driving|trucks?)",
+    r"Waymo", r"robotaxis?", r"Tesla (FSD|Optimus)", r"FSD", r"Optimus", r"Boston Dynamics",
+    r"drones? (AI|swarms?)",
+]
+
+
+def _terms(terms: list[str]) -> re.Pattern:
+    return re.compile(rf"\b({'|'.join(terms)})\b", re.IGNORECASE)
+
+
+AI_WORDS = _terms([t for group in AI_TERMS.values() for t in group])
+AI_NEWS_WORDS = _terms([t for group in AI_TERMS.values() for t in group] + AI_NEWS_ONLY_TERMS)
 # The mail goes to colleagues: a crude title is skipped, however popular.
-CRUDE = re.compile(r"(fuck|shit|bitch|asshole|cunt|wtf|\bdamn|\bcrap\b|\bpiss)", re.IGNORECASE)
+CRUDE = re.compile(r"(fuck|shit|bitch|asshole|cunt|wtf|\bdamn|\bcrap\b|\bpiss|porn|\bsex\b|\bnsfw\b)",
+                   re.IGNORECASE)
 
 
 def is_ai(text: str, news: bool = False) -> bool:
@@ -415,6 +570,8 @@ def news(seen: set, now: datetime | None = None, count: int = 5) -> list[News] |
             title = _squash(hit.get("title") or "")
             if hit["objectID"] in seen or not is_ai(title, news=True) or is_crude(title):
                 continue
+            if title.lower().startswith("show hn"):
+                continue  # launches are tools, not news
             if any(same_story(title, n.title) for n in found):
                 continue  # a second post of the same story, with fewer points
             found.append(News(hit["objectID"], title, hit.get("url") or HN_ITEM.format(id=hit["objectID"]),
@@ -433,12 +590,22 @@ def _github_tools(seen: set, since: datetime) -> list[Tool]:
     token = os.environ.get("GITHUB_TOKEN")
     headers = {"Accept": "application/vnd.github+json",
                **({"Authorization": f"Bearer {token}"} if token else {})}
-    repos = {}
+    repos, failed = {}, []
     for topic in TOOL_TOPICS:
         query = urllib.parse.urlencode({"q": f"topic:{topic} created:>={since:%Y-%m-%d}",
                                         "sort": "stars", "order": "desc", "per_page": 20})
-        for repo in _get_json(f"{GITHUB_SEARCH}?{query}", headers=headers)["items"]:
+        try:
+            items = _get_json(f"{GITHUB_SEARCH}?{query}", headers=headers)["items"]
+        except Exception as error:  # noqa: BLE001 - one topic is not worth the section
+            failed.append(f"{topic} ({error})")
+            continue
+        for repo in items:
             repos[repo["full_name"]] = repo
+    if failed:
+        print(f"AI tools from GitHub: skipped {len(failed)} topic(s): {'; '.join(failed)[:300]}",
+              file=sys.stderr)
+    if len(failed) == len(TOOL_TOPICS):
+        raise LookupError("every topic search failed")
     found = []
     for repo in sorted(repos.values(), key=lambda r: -r["stargazers_count"]):
         tid, text = f"github:{repo['full_name']}", f"{repo['full_name']} {repo.get('description') or ''}"
