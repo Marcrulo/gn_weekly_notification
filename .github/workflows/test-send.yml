@@ -11,9 +11,9 @@ run-name: "AI-fred test send · draft ${{ inputs.attempt }} of 4${{ inputs.round
 #               (Settings > Environments). Approve = the saved issue is mailed
 #               exactly as previewed, nothing rebuilt.
 #   3. redraft: on reject, starts this workflow again for the next draft.
-#               Drafts 1-3 are full rerolls; draft 4 is just the stock and the
-#               papers with plain words. Rejecting draft 4 ends the round with
-#               nothing sent.
+#               Drafts 1-3 are full rerolls; draft 4 has only the factual
+#               sections (menu, stocks, news, tools, papers) with plain words.
+#               Rejecting draft 4 ends the round with nothing sent.
 # A round ends at the first Tuesday 00:00 Copenhagen time after it started:
 # after that nothing is sent and no new draft is made (notify.py enforces it).
 #
@@ -64,7 +64,7 @@ jobs:
           echo "date=$date" >> "$GITHUB_OUTPUT"
           if [ "$ATTEMPT" -ge "$LAST_ATTEMPT" ]; then
             echo "minimal=--minimal" >> "$GITHUB_OUTPUT"
-            echo "note=Draft $ATTEMPT of $LAST_ATTEMPT, the last: stock and papers only. Rejecting it sends nothing this week." >> "$GITHUB_OUTPUT"
+            echo "note=Draft $ATTEMPT of $LAST_ATTEMPT, the last: no AI-fred, comic or joke. Rejecting it sends nothing this week." >> "$GITHUB_OUTPUT"
           else
             echo "note=Draft $ATTEMPT of $LAST_ATTEMPT. Rejecting it makes a new one." >> "$GITHUB_OUTPUT"
           fi
