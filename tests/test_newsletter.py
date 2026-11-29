@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import newsletter  # noqa: E402
 import notify  # noqa: E402
 import sources  # noqa: E402
+import veggie_menu  # noqa: E402
 from newsletter import EMOJI, PLACEHOLDER, Words  # noqa: E402
 
 
@@ -182,6 +183,84 @@ class TestStock(Stubbed):
         self.assertIn("+10.0%", html)
 
 
+def hn_hit(oid, title, points, url="https://x.dev/", comments=5):
+    return {"objectID": oid, "title": title, "points": points, "url": url, "num_comments": comments}
+
+
+class TestNewsAndTools(Stubbed):
+    def test_news_is_ai_only_clean_unseen_and_by_points(self):
+        hits = [hn_hit("1", "Nvidia reinstates its CEO", 2800), hn_hit("2", "Ladybird is in alpha", 2400),
+                hn_hit("3", "Holy shit: what the new LLMs can do", 2000), hn_hit("4", "GLM-5.4 released", 1100),
+                hn_hit("5", "Claude Code study", 900), hn_hit("6", "Ask HN: AI at work?", 500, url=None)]
+        urls = []
+        self.stub(lambda url, **k: urls.append(url) or {"hits": hits})
+        found = sources.news({"5"}, count=5)
+        self.assertEqual([n.id for n in found], ["1", "4", "6"])
+        self.assertEqual(found[2].url, "https://news.ycombinator.com/item?id=6")
+        self.assertIn("tags=story", urls[0])
+
+    def test_a_second_post_of_the_same_story_is_skipped(self):
+        hits = [hn_hit("1", "Nvidia Reinstates Jensen Huang as CEO", 2864),
+                hn_hit("2", "Jensen Huang Reinstated as Nvidia CEO", 1714),
+                hn_hit("3", "Nvidia earnings beat estimates", 900)]
+        self.stub(lambda url, **k: {"hits": hits})
+        self.assertEqual([n.id for n in sources.news(set())], ["1", "3"])
+
+    def test_nvidia_is_news_but_not_a_tool(self):
+        self.assertTrue(sources.is_ai("Old Nvidia tech demos", news=True))
+        self.assertFalse(sources.is_ai("Old Nvidia tech demos"))
+
+    def test_ai_words_are_whole_words(self):
+        self.assertTrue(sources.is_ai("New AI model"))
+        self.assertTrue(sources.is_ai("OpenAI's GPT-6"))
+        self.assertFalse(sources.is_ai("Maintaining Debian"))
+        self.assertFalse(sources.is_ai("Rails 9 is out"))
+
+    def test_tools_merge_github_topics_then_show_hn(self):
+        def fake(url, headers=None):
+            if "github" in url:
+                topic = re.search(r"topic%3A([\w-]+)", url).group(1)
+                repos = {"llm": [("a/one", 50), ("a/two", 400)], "mcp": [("a/two", 400), ("a/three", 90)]}
+                return {"items": [{"full_name": n, "stargazers_count": st, "html_url": f"https://github.com/{n}",
+                                   "description": "d"} for n, st in repos.get(topic, [])]}
+            return {"hits": [hn_hit("9", "Show HN: Patchy – an AI agent for diffs", 136),
+                             hn_hit("8", "Show HN: A synth patch game", 150),
+                             hn_hit("7", "Show HN: Quill - LLM notes", 90)]}
+        self.stub(fake)
+        found = sources.tools({"github:a/three"})
+        self.assertEqual([t.id for t in found], ["github:a/two", "github:a/one", "hn:9", "hn:7"])
+        self.assertEqual((found[2].name, found[2].description), ("Patchy", "an AI agent for diffs"))
+        self.assertEqual(found[3].name, "Quill")
+
+    def test_tools_survive_one_source_failing(self):
+        def fake(url, headers=None):
+            if "github" in url:
+                raise OSError("rate limited")
+            return {"hits": [hn_hit("9", "Show HN: Patchy, an AI agent", 136)]}
+        self.stub(fake)
+        self.assertEqual([t.source for t in sources.tools(set())], ["Show HN"])
+
+
+class TestMenu(unittest.TestCase):
+    FIXTURES = ROOT / "tests" / "fixtures"
+
+    def test_parses_a_saved_week(self):
+        week = veggie_menu.parse((self.FIXTURES / "week36.html").read_text(encoding="utf-8"))
+        self.assertEqual((week.number, week.monday), ("36", date(2026, 8, 31)))
+        self.assertEqual([d.name for d in week.days_with("FISH DAY")], ["Friday"])
+        self.assertTrue(week.days[0].dishes[0].title.startswith("Risotto with mushrooms"))
+
+    def test_mixed_case_mentions_are_not_tags(self):
+        week = veggie_menu.parse((self.FIXTURES / "week35.html").read_text(encoding="utf-8"))
+        self.assertEqual(week.days[2].dishes[1].tags, [])
+
+    def test_an_unpublished_week_is_left_out(self):
+        original = veggie_menu.get_upcoming_week
+        veggie_menu.get_upcoming_week = lambda today=None: veggie_menu.Week("", "", None, [])
+        self.addCleanup(setattr, veggie_menu, "get_upcoming_week", original)
+        self.assertIsNone(sources.menu(date(2026, 11, 29)))
+
+
 class TestPaperSources(Stubbed):
     def test_falls_back_to_alphaxiv(self):
         def fake(url):
@@ -222,6 +301,15 @@ def issue(words=None):
                       image=b"PNGDATA"),
         sources.Joke(7, "Why?", "Because."),
         words=words or Words(f"Good evening, {PLACEHOLDER}.", "Hello & welcome.", "Farewell, kind soul."),
+        menu=veggie_menu.Week("30. November - 4. December 2026", "Week 49", date(2026, 11, 30), [
+            veggie_menu.Day("Monday", date(2026, 11, 30), [
+                veggie_menu.Dish("Lentil dal", ["VEGAN"]), veggie_menu.Dish("Roast pork")]),
+            veggie_menu.Day("Friday", date(2026, 12, 4), [veggie_menu.Dish("Cod", ["FISH DAY"])]),
+        ]),
+        news=[sources.News("41", "Claude <5> ships", "https://www.example.com/a", 900, 300)],
+        tools=[sources.Tool("github:o/llm.asm", "o/llm.asm", "https://github.com/o/llm.asm",
+                            "Tiny inference", 3424, "GitHub"),
+               sources.Tool("hn:42", "Patchy", "https://patchy.dev", "", 136, "Show HN")],
     )
 
 
@@ -316,26 +404,47 @@ class TestRender(unittest.TestCase):
         # Sunday 22/11/2026 closes ISO week 47; the issue opens week 48.
         self.assertEqual(newsletter.subject(issue()), f"{EMOJI} AI-fred's weekly · Week 48")
 
-    def test_sections_alternate_white_and_shaded(self):
-        html = newsletter.html(issue(), "x")
-        cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
-        # intro, stock, xkcd, papers, joke, farewell
-        W, S = newsletter.WHITE, newsletter.SHADE
-        self.assertEqual(cells, [W, S, W, S, W, S])
-        order = [html.index(h) for h in ("GN · Nasdaq Copenhagen: GN", ">xkcd<", "ML papers of the week",
-                                           "Joke of the week")]
-        self.assertEqual(order, sorted(order), "xkcd comes right after the stock")
-        self.assertNotIn(f"border-top:1px solid {newsletter.RULE}", html)
+    SECTIONS = ("Canteen menu · week 49", "GN · Nasdaq Copenhagen: GN", "AI &amp; tech news",
+                "New AI tools", "ML papers of the week", "Joke of the week", ">xkcd<")
 
-    def test_xkcd_stays_white_without_the_stock(self):
+    def test_sections_come_in_order_and_alternate(self):
+        html = newsletter.html(issue(), "x")
+        order = [html.index(h) for h in self.SECTIONS]
+        self.assertEqual(order, sorted(order))
+        cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
+        W, S = newsletter.WHITE, newsletter.SHADE
+        # intro, menu, stock, news, tools, papers, joke, xkcd (forced white), farewell
+        self.assertEqual(cells, [W, S, W, S, W, S, W, W, S])
+        self.assertEqual(html.count(f"border-top:1px solid {newsletter.RULE};\">"), 1,
+                         "a hairline only between the joke and the comic, both white")
+
+    def test_xkcd_lands_on_white_without_a_hairline_when_a_section_is_missing(self):
         bare = issue()
         bare.stock = None
         html = newsletter.html(bare, "x")
         cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
         W, S = newsletter.WHITE, newsletter.SHADE
-        # intro, xkcd (forced white, with a hairline), papers, joke, farewell
-        self.assertEqual(cells, [W, W, S, W, S])
-        self.assertIn(f"border-top:1px solid {newsletter.RULE}", html)
+        self.assertEqual(cells, [W, S, W, S, W, S, W, S])
+        self.assertNotIn(f"border-top:1px solid {newsletter.RULE};\">", html)
+
+    def test_text_has_the_same_order(self):
+        text = newsletter.text(issue(), "x")
+        heads = ("== CANTEEN MENU, WEEK 49", "== GN", "== AI & TECH NEWS", "== AI TOOLS",
+                 "== ML PAPERS", "== JOKE", "== XKCD")
+        order = [text.index(h) for h in heads]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("[VEGAN] Lentil dal", text)
+        self.assertIn("3,424 stars on GitHub", text)
+
+    def test_menu_news_and_tools_render(self):
+        html = newsletter.html(issue(), "x")
+        self.assertIn(">VEGAN</span> Lentil dal", html)
+        self.assertIn(">FISH DAY</span> Cod", html)
+        self.assertIn("Claude &lt;5&gt; ships", html)
+        self.assertIn("example.com &middot;", html)
+        self.assertIn('href="https://news.ycombinator.com/item?id=41"', html)
+        self.assertIn("&#9733; 3,424 stars on GitHub", html)
+        self.assertIn("&#9650; 136 points on Show HN", html)
 
     def test_paper_title_links_the_article_and_upvotes_the_week(self):
         html = newsletter.html(issue(), "x")
@@ -374,7 +483,8 @@ class TestRender(unittest.TestCase):
 
     def test_record_appends_what_was_sent(self):
         history = newsletter.record(issue(), {"jokes": [1], "papers": [], "xkcd": []})
-        self.assertEqual(history, {"jokes": [1, 7], "papers": ["2611.12345"], "xkcd": [329]})
+        self.assertEqual(history, {"jokes": [1, 7], "papers": ["2611.12345"], "xkcd": [329],
+                                   "news": ["41"], "tools": ["github:o/llm.asm", "hn:42"]})
 
 
 def at(*parts):

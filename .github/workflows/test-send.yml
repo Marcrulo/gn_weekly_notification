@@ -107,6 +107,7 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           REVIEW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PREVIEW_NOTE: ${{ steps.round.outputs.note }}
+          GITHUB_TOKEN: ${{ github.token }}  # GitHub search for the AI tools section
         run: >-
           time python notify.py --save-draft draft.pickle --to "$TEST_RECIPIENT"
           --round-date "${{ steps.round.outputs.date }}" ${{ steps.round.outputs.minimal }}

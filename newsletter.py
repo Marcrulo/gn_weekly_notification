@@ -1,4 +1,5 @@
-"""The weekly newsletter: AI-fred's letter, GN's week, papers, xkcd, a joke, farewell.
+"""The weekly newsletter: AI-fred's letter, the canteen menu, GN's week, AI
+news, AI tools, papers, a joke, an xkcd, and AI-fred's farewell.
 
 `gather()` fetches everything once; `render` (html/text) then produces one
 personal mail per recipient. AI-fred's words are written fresh every week by
@@ -57,6 +58,9 @@ class Issue:
     comic: sources.Comic | None
     joke: sources.Joke | None
     words: Words = field(default=None)  # filled by gather()/write()
+    menu: object = None  # a veggie_menu.Week: the coming week in the canteen
+    news: list[sources.News] | None = None
+    tools: list[sources.Tool] | None = None
 
     @property
     def week(self) -> int:
@@ -72,33 +76,42 @@ class Issue:
 
 def gather(history: dict[str, list], today: date | None = None) -> Issue:
     today = today or date.today()
-    issue = Issue(
+    issue = _facts(history, today)
+    issue.comic = sources.comic(set(history["xkcd"]))
+    issue.joke = sources.joke(set(history["jokes"]))
+    issue.words = write(issue)
+    return issue
+
+
+def _facts(history: dict[str, list], today: date) -> Issue:
+    """The sections that are data, not taste: kept in the minimal issue too."""
+    return Issue(
         when=today,
         stock=sources.stock(),
         papers=sources.papers(set(history["papers"]), today=today),
-        comic=sources.comic(set(history["xkcd"])),
-        joke=sources.joke(set(history["jokes"])),
+        comic=None,
+        joke=None,
+        menu=sources.menu(today=today),
+        news=sources.news(set(history.get("news", []))),
+        tools=sources.tools(set(history.get("tools", []))),
     )
-    issue.words = write(issue)
-    return issue
 
 
 # The last resort, after three rejected drafts: no AI-fred, comic or joke.
 MINIMAL_WORDS = Words(
     greeting=f"Good evening, {PLACEHOLDER}.",
-    letter=(f"{AUTHOR} is not here today, but the GN share price and this week's "
-            "machine learning papers are below, as usual."),
+    letter=(f"{AUTHOR} is not here today, but the canteen menu, the GN share price "
+            "and this week's AI news, tools and papers are below, as usual."),
     farewell="Have a good week.",
     signature="The newsletter",
 )
 
 
 def minimal(history: dict[str, list], today: date | None = None) -> Issue:
-    """Just the stock and the papers, with plain words. Needs no model."""
-    today = today or date.today()
-    return Issue(when=today, stock=sources.stock(),
-                 papers=sources.papers(set(history["papers"]), today=today),
-                 comic=None, joke=None, words=MINIMAL_WORDS)
+    """The factual sections only - no AI-fred, comic or joke. Needs no model."""
+    issue = _facts(history, today or date.today())
+    issue.words = MINIMAL_WORDS
+    return issue
 
 
 def record(issue: Issue, history: dict[str, list]) -> dict[str, list]:
@@ -109,6 +122,10 @@ def record(issue: Issue, history: dict[str, list]) -> dict[str, list]:
         history["papers"].extend(p.id for p in issue.papers)
     if issue.comic:
         history["xkcd"].append(issue.comic.num)
+    if issue.news:
+        history.setdefault("news", []).extend(n.id for n in issue.news)
+    if issue.tools:
+        history.setdefault("tools", []).extend(t.id for t in issue.tools)
     return history
 
 
@@ -133,8 +150,9 @@ Write three pieces, in that voice, new every week - never reuse a stock line:
 - letter: a short intro of at most two short sentences, under 35 words, presenting
   the issue as a butler presents a tray. Keep it general: do not mention any
   numbers, share prices, papers, comics or jokes - the reader finds those below.
-  The four sections are GN stock prices, a comic strip, popular machine learning
-  papers this week, and a joke.
+  The sections are the canteen menu for the coming week, GN's share price, AI
+  and tech news, new AI tools, popular machine learning papers this week, a
+  joke and a comic strip.
 - farewell: two or three sentences, under 60 words. The newsletter arrives on
   Sunday evening and a new working week begins tomorrow, Monday - this mail is
   the first thing of that week. Send the reader off into the week ahead with a
@@ -269,6 +287,14 @@ def subject(issue: Issue) -> str:
 def text(issue: Issue, name: str | None) -> str:
     w = issue.words
     out = [w.greet(name), "", w.letter]
+    if issue.menu:
+        m = issue.menu
+        out += ["", f"== CANTEEN MENU, WEEK {m.number} ({MENU_PLACE}) =="]
+        for day in m.days:
+            out.append(f"  {day.name} {day.date:%d/%m}" if day.date else f"  {day.name}")
+            out += [f"    - {'[' + '/'.join(d.tags) + '] ' if d.tags else ''}{d.title}"
+                    for d in day.dishes]
+        out.append(f"  Full menu: {MENU_LINK}")
     if issue.stock:
         s = issue.stock
         out += ["", f"== {s.name.upper()} ({sources.STOCK_LABEL}) =="]
@@ -278,9 +304,16 @@ def text(issue: Issue, name: str | None) -> str:
         out.append("  Latest week:")
         out += [f"  {d:%a %d/%m}  {close:8.2f} {s.currency}" for d, close in s.week]
         out.append(f"  Week: {s.change:+.2f} ({s.change_pct:+.1f}%)")
-    if issue.comic:
-        c = issue.comic
-        out += ["", "== XKCD ==", f"  {c.num}: {c.title}", f"  {c.url}", f"  \"{c.alt}\""]
+    if issue.news:
+        out += ["", "== AI & TECH NEWS =="]
+        for n in issue.news:
+            out += [f"  * {n.title} ({n.site})", f"    {n.url}",
+                    f"    {n.points} points, {n.comments} comments: {n.discussion}"]
+    if issue.tools:
+        out += ["", "== AI TOOLS =="]
+        for t in issue.tools:
+            about = f" - {t.description}" if t.description else ""
+            out += [f"  * {t.name}{about}", f"    {t.url} ({_tool_score(t)})"]
     if issue.papers:
         out += ["", "== ML PAPERS OF THE WEEK =="]
         for p in issue.papers:
@@ -292,6 +325,9 @@ def text(issue: Issue, name: str | None) -> str:
         out += ["", "== JOKE =="] + [f"  {line}" for line in issue.joke.setup.splitlines()]
         if issue.joke.delivery:
             out.append(f"  ... {issue.joke.delivery}")
+    if issue.comic:
+        c = issue.comic
+        out += ["", "== XKCD ==", f"  {c.num}: {c.title}", f"  {c.url}", f"  \"{c.alt}\""]
     out += ["", "", w.farewell, "", f"— {w.signature}"]
     return "\n".join(out) + "\n"
 
@@ -388,6 +424,68 @@ def _papers_html(papers: list[sources.Paper]) -> str:
     )
 
 
+MENU_PLACE = "Lautrupbjerg 6"
+MENU_LINK = "https://gn.foodbycoor.dk/lautrupbjerg-6/en/weekmenu"
+# The canteen's own tags, as small badges: background, text.
+TAG_COLORS = {"VEGAN": ("#e7f4ea", "#1d6b34"), "VEGETARIAN": ("#eef3e2", "#4f6b1d"),
+              "FISH DAY": ("#e5eff7", "#1d4f6b")}
+
+
+def _badge(tag: str) -> str:
+    background, color = TAG_COLORS.get(tag, ("#eeeeee", "#555555"))
+    return (f'<span style="display:inline-block;background:{background};color:{color};'
+            f'font-size:10px;font-weight:700;letter-spacing:.04em;padding:1px 6px;'
+            f'border-radius:4px;white-space:nowrap;">{escape(tag)}</span> ')
+
+
+def _menu_html(m) -> str:
+    rows = []
+    for i, day in enumerate(m.days):
+        stamp = f" {day.date:%d/%m}" if day.date else ""
+        dishes = "".join(
+            f'<div style="font-size:14px;line-height:1.45;color:{BODY};padding:1px 0;">'
+            f'{"".join(_badge(t) for t in d.tags)}{escape(d.title)}</div>' for d in day.dishes)
+        border = f"border-top:1px solid {RULE};" if i else ""
+        rows.append(
+            f'<tr><td valign="top" width="92" style="{border}padding:8px 8px 8px 0;font-size:12px;'
+            f'font-weight:700;color:{INK};letter-spacing:.04em;text-transform:uppercase;">'
+            f'{escape(day.name[:3])}<span style="color:{MUTED};font-weight:400;">{stamp}</span></td>'
+            f'<td valign="top" style="{border}padding:7px 0;">{dishes}</td></tr>')
+    return (f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">'
+            f'{"".join(rows)}</table>'
+            f'<div style="font-size:12px;padding-top:8px;"><a href="{MENU_LINK}" '
+            f'style="color:{MUTED};text-decoration:none;">Full menu on foodbycoor.dk &rarr;</a></div>')
+
+
+def _item(title: str, url: str, about: str, meta: str) -> str:
+    about = (f'<div style="font-size:13px;line-height:1.5;color:{BODY};padding-top:3px;">'
+             f"{escape(about)}</div>") if about else ""
+    return (f'<div style="padding:6px 0 10px;">'
+            f'<a href="{escape(url)}" style="font-family:{SERIF};font-size:17px;font-weight:700;'
+            f'color:{INK};text-decoration:none;">{escape(title)}</a>{about}'
+            f'<div style="font-size:12px;color:{MUTED};padding-top:3px;">{meta}</div></div>')
+
+
+def _news_html(news: list[sources.News]) -> str:
+    return "".join(
+        _item(n.title, n.url, "",
+              f'{escape(n.site)} &middot; <a href="{escape(n.discussion)}" style="color:{MUTED};'
+              f'text-decoration:none;">&#9650; {n.points} points, {n.comments} comments '
+              f"on Hacker News</a>")
+        for n in news)
+
+
+def _tool_score(t: sources.Tool) -> str:
+    return f"{t.score:,} stars on GitHub" if t.source == "GitHub" else f"{t.score} points on Show HN"
+
+
+def _tools_html(tools: list[sources.Tool]) -> str:
+    return "".join(
+        _item(t.name, t.url, t.description,
+              ("&#9733; " if t.source == "GitHub" else "&#9650; ") + escape(_tool_score(t)))
+        for t in tools)
+
+
 # Content-ID of the comic image attached to the mail; the HTML points at it.
 COMIC_CID = "xkcd-comic"
 
@@ -417,22 +515,29 @@ def html(issue: Issue, name: str | None, embedded: bool = True) -> str:
     w = issue.words
     # (label, render, forced background). Rendered once the background is known.
     parts = []
+    if issue.menu:
+        parts.append((f"Canteen menu · week {issue.menu.number}",
+                      lambda bg: _menu_html(issue.menu), None))
     if issue.stock:
         # The chart's latest-week band must stand out from the section behind it.
         parts.append((f"{issue.stock.name} · {sources.STOCK_LABEL}",
                       lambda bg: _stock_html(issue.stock, band=SHADE if bg == WHITE else WHITE),
                       None))
-    if issue.comic:
-        # Always on white: the comic is a white image and looks pasted-on over grey.
-        parts.append(("xkcd", lambda bg: _comic_html(issue.comic, embedded), WHITE))
+    if issue.news:
+        parts.append(("AI & tech news", lambda bg: _news_html(issue.news), None))
+    if issue.tools:
+        parts.append(("New AI tools", lambda bg: _tools_html(issue.tools), None))
     if issue.papers:
         parts.append(("ML papers of the week", lambda bg: _papers_html(issue.papers), None))
     if issue.joke:
         parts.append(("Joke of the week", lambda bg: _joke_html(issue.joke), None))
+    if issue.comic:
+        # Always on white: the comic is a white image and looks pasted-on over grey.
+        parts.append(("xkcd", lambda bg: _comic_html(issue.comic, embedded), WHITE))
 
     # The intro is white, then each section flips colour - shaded, white,
-    # shaded ... down to the farewell. With every section present the comic
-    # lands on white anyway; it is only forced when the stock is missing.
+    # shaded ... down to the farewell. The comic is forced to white; when the
+    # section above is white too, a hairline separates them.
     sections, previous = [], WHITE
     for label, render, forced in parts:
         bg = forced or (SHADE if previous == WHITE else WHITE)
