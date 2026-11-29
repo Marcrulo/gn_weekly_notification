@@ -281,50 +281,101 @@ def subject(issue: Issue) -> str:
     return f"{EMOJI} {AUTHOR}'s weekly · Week {issue.week}"
 
 
+# --- Section order ---------------------------------------------------------
+
+ORDER = ("menu", "stocks", "news", "tools", "papers", "joke", "comic")
+
+
+def section_order(issue: Issue) -> list[str]:
+    """The sections in the mail, top to bottom.
+
+    Sections alternate shaded, white, shaded ... below the white intro, so the
+    first is shaded and every second one white. The comic is a white image and
+    looks pasted-on over grey: if it would land on a shaded row, it swaps
+    places with the joke above it, which puts it on white. The menu section is
+    always there, saying so when the menu is not published yet.
+    """
+    present = {"menu": True, "stocks": issue.stocks, "news": issue.news, "tools": issue.tools,
+               "papers": issue.papers, "joke": issue.joke, "comic": issue.comic}
+    keys = [k for k in ORDER if present[k]]
+    if "comic" in keys and "joke" in keys:
+        i = keys.index("comic")
+        if i % 2 == 0:  # shaded
+            j = keys.index("joke")
+            keys[i], keys[j] = keys[j], keys[i]
+    return keys
+
+
+MENU_MISSING = "Next week's menu isn't published yet: see"
+
+
 # --- Plain text ------------------------------------------------------------
+
+
+def _menu_text(issue: Issue) -> list[str]:
+    m = issue.menu
+    if not m:
+        return [f"== CANTEEN MENU, WEEK {issue.week} ({MENU_PLACE}) ==", f"  {MENU_MISSING} {MENU_LINK}"]
+    out = [f"== CANTEEN MENU, WEEK {m.number} ({MENU_PLACE}) =="]
+    for day in m.days:
+        out.append(f"  {day.name} {day.date:%d/%m}" if day.date else f"  {day.name}")
+        out += [f"    - {'[' + '/'.join(d.tags) + '] ' if d.tags else ''}{d.title}" for d in day.dishes]
+    return out + [f"  Full menu: {MENU_LINK}"]
+
+
+def _stocks_text(issue: Issue) -> list[str]:
+    out = [f"== STOCKS, {_stocks_period(issue.stocks).upper()} =="]
+    width = max(len(s.name) for s in issue.stocks)
+    for s in issue.stocks:
+        out.append(f"  {s.name:<{width}}  {s.month[-1][1]:9.2f} {s.currency:<3}  "
+                   f"{_arrow(s)} {s.change:+.2f} ({s.change_pct:+.1f}%)  {s.exchange}")
+    return out
+
+
+def _news_text(issue: Issue) -> list[str]:
+    out = ["== AI & TECH NEWS =="]
+    for n in issue.news:
+        out += [f"  * {n.title} ({n.site})", f"    {n.url}",
+                f"    {n.points} points, {n.comments} comments: {n.discussion}"]
+    return out
+
+
+def _tools_text(issue: Issue) -> list[str]:
+    out = ["== AI TOOLS =="]
+    for t in issue.tools:
+        about = f" - {t.description}" if t.description else ""
+        out += [f"  * {t.name}{about}", f"    {t.url} ({_tool_score(t)})"]
+    return out
+
+
+def _papers_text(issue: Issue) -> list[str]:
+    out = ["== ML PAPERS OF THE WEEK =="]
+    for p in issue.papers:
+        out += [f"  * {p.title} ({p.upvotes} upvotes on {p.source})", f"    {p.summary}", f"    {p.url}"]
+    if issue.papers[0].list_url:
+        out.append(f"  All of this week's papers: {issue.papers[0].list_url}")
+    return out
+
+
+def _joke_text(issue: Issue) -> list[str]:
+    out = ["== JOKE =="] + [f"  {line}" for line in issue.joke.setup.splitlines()]
+    return out + ([f"  ... {issue.joke.delivery}"] if issue.joke.delivery else [])
+
+
+def _comic_text(issue: Issue) -> list[str]:
+    c = issue.comic
+    return ["== XKCD ==", f"  {c.num}: {c.title}", f"  {c.url}", f"  \"{c.alt}\""]
+
+
+_TEXT = {"menu": _menu_text, "stocks": _stocks_text, "news": _news_text, "tools": _tools_text,
+         "papers": _papers_text, "joke": _joke_text, "comic": _comic_text}
 
 
 def text(issue: Issue, name: str | None) -> str:
     w = issue.words
     out = [f"{w.greet(name)} {w.letter}"]
-    if issue.menu:
-        m = issue.menu
-        out += ["", f"== CANTEEN MENU, WEEK {m.number} ({MENU_PLACE}) =="]
-        for day in m.days:
-            out.append(f"  {day.name} {day.date:%d/%m}" if day.date else f"  {day.name}")
-            out += [f"    - {'[' + '/'.join(d.tags) + '] ' if d.tags else ''}{d.title}"
-                    for d in day.dishes]
-        out.append(f"  Full menu: {MENU_LINK}")
-    if issue.stocks:
-        out += ["", f"== STOCKS, {_stocks_period(issue.stocks).upper()} =="]
-        width = max(len(s.name) for s in issue.stocks)
-        for s in issue.stocks:
-            out.append(f"  {s.name:<{width}}  {s.month[-1][1]:9.2f} {s.currency:<3}  "
-                       f"{_arrow(s)} {s.change:+.2f} ({s.change_pct:+.1f}%)  {s.exchange}")
-    if issue.news:
-        out += ["", "== AI & TECH NEWS =="]
-        for n in issue.news:
-            out += [f"  * {n.title} ({n.site})", f"    {n.url}",
-                    f"    {n.points} points, {n.comments} comments: {n.discussion}"]
-    if issue.tools:
-        out += ["", "== AI TOOLS =="]
-        for t in issue.tools:
-            about = f" - {t.description}" if t.description else ""
-            out += [f"  * {t.name}{about}", f"    {t.url} ({_tool_score(t)})"]
-    if issue.papers:
-        out += ["", "== ML PAPERS OF THE WEEK =="]
-        for p in issue.papers:
-            out += [f"  * {p.title} ({p.upvotes} upvotes on {p.source})", f"    {p.summary}",
-                    f"    {p.url}"]
-        if issue.papers[0].list_url:
-            out.append(f"  All of this week's papers: {issue.papers[0].list_url}")
-    if issue.joke:
-        out += ["", "== JOKE =="] + [f"  {line}" for line in issue.joke.setup.splitlines()]
-        if issue.joke.delivery:
-            out.append(f"  ... {issue.joke.delivery}")
-    if issue.comic:
-        c = issue.comic
-        out += ["", "== XKCD ==", f"  {c.num}: {c.title}", f"  {c.url}", f"  \"{c.alt}\""]
+    for key in section_order(issue):
+        out += [""] + _TEXT[key](issue)
     out += ["", "", w.farewell, "", f"— {w.signature}"]
     return "\n".join(out) + "\n"
 
@@ -398,7 +449,7 @@ def _papers_html(papers: list[sources.Paper]) -> str:
 
 
 MENU_PLACE = "Lautrupbjerg 6"
-MENU_LINK = "https://gn.foodbycoor.dk/lautrupbjerg-6/en/weekmenu"
+MENU_LINK = "https://gn.foodbycoor.dk/lautrupbjerg-6/da/ugemenu"
 # The canteen's own tags, as small badges: background, text.
 TAG_COLORS = {"VEGAN": ("#e7f4ea", "#1d6b34"), "VEGETARIAN": ("#eef3e2", "#4f6b1d"),
               "FISH DAY": ("#e5eff7", "#1d4f6b")}
@@ -409,6 +460,11 @@ def _badge(tag: str) -> str:
     return (f'<span style="display:inline-block;background:{background};color:{color};'
             f'font-size:10px;font-weight:700;letter-spacing:.04em;padding:1px 6px;'
             f'border-radius:4px;white-space:nowrap;">{escape(tag)}</span> ')
+
+
+def _menu_missing_html() -> str:
+    return (f'<div style="font-size:14px;line-height:1.5;color:{BODY};">{escape(MENU_MISSING, quote=False)} '
+            f'<a href="{MENU_LINK}" style="color:{INK};">{MENU_LINK}</a></div>')
 
 
 def _menu_html(m) -> str:
@@ -486,32 +542,30 @@ def html(issue: Issue, name: str | None, embedded: bool = True) -> str:
     """The HTML mail. `embedded`: the comic is referenced as an attachment of
     the mail (see `images`); pass False for a file to open in a browser."""
     w = issue.words
-    # (label, render, forced background). Rendered once the background is known.
-    parts = []
-    if issue.menu:
-        parts.append((f"Canteen menu · week {issue.menu.number}",
-                      lambda bg: _menu_html(issue.menu), None))
-    if issue.stocks:
-        parts.append(("Stocks this week", lambda bg: _stocks_html(issue.stocks), None))
-    if issue.news:
-        parts.append(("AI & tech news", lambda bg: _news_html(issue.news), None))
-    if issue.tools:
-        parts.append(("New AI tools", lambda bg: _tools_html(issue.tools), None))
-    if issue.papers:
-        parts.append(("ML papers of the week", lambda bg: _papers_html(issue.papers), None))
-    if issue.joke:
-        parts.append(("Joke of the week", lambda bg: _joke_html(issue.joke), None))
-    if issue.comic:
-        # Always on white: the comic is a white image and looks pasted-on over grey.
-        parts.append(("xkcd", lambda bg: _comic_html(issue.comic, embedded), WHITE))
+    week = issue.menu.number if issue.menu else issue.week
+    # key -> (heading, body)
+    blocks = {
+        "menu": (f"Canteen menu · week {week}",
+                 lambda: _menu_html(issue.menu) if issue.menu else _menu_missing_html()),
+        "stocks": ("Stocks this week", lambda: _stocks_html(issue.stocks)),
+        "news": ("AI & tech news", lambda: _news_html(issue.news)),
+        "tools": ("New AI tools", lambda: _tools_html(issue.tools)),
+        "papers": ("ML papers of the week", lambda: _papers_html(issue.papers)),
+        "joke": ("Joke of the week", lambda: _joke_html(issue.joke)),
+        "comic": ("xkcd", lambda: _comic_html(issue.comic, embedded)),
+    }
 
     # The intro is white, then each section flips colour - shaded, white,
-    # shaded ... down to the farewell. The comic is forced to white; when the
-    # section above is white too, a hairline separates them.
+    # shaded ... down to the farewell. section_order() puts the comic on a
+    # white row; only with no joke to swap with is it forced to white, with a
+    # hairline when the section above is white too.
     sections, previous = [], WHITE
-    for label, render, forced in parts:
-        bg = forced or (SHADE if previous == WHITE else WHITE)
-        sections.append(_section(label, render(bg), bg, rule=bg == previous))
+    for key in section_order(issue):
+        label, render = blocks[key]
+        bg = SHADE if previous == WHITE else WHITE
+        if key == "comic":
+            bg = WHITE
+        sections.append(_section(label, render(), bg, rule=bg == previous))
         previous = bg
     sections = "".join(sections)
     last = SHADE if previous == WHITE else WHITE

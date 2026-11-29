@@ -491,7 +491,7 @@ class TestRender(unittest.TestCase):
         self.assertEqual(newsletter.subject(issue()), f"{EMOJI} AI-fred's weekly · Week 48")
 
     SECTIONS = ("Canteen menu · week 49", "Stocks this week", "AI &amp; tech news",
-                "New AI tools", "ML papers of the week", "Joke of the week", ">xkcd<")
+                "New AI tools", "ML papers of the week", ">xkcd<", "Joke of the week")
 
     def test_sections_come_in_order_and_alternate(self):
         html = newsletter.html(issue(), "x")
@@ -499,10 +499,9 @@ class TestRender(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
         W, S = newsletter.WHITE, newsletter.SHADE
-        # intro, menu, stock, news, tools, papers, joke, xkcd (forced white), farewell
-        self.assertEqual(cells, [W, S, W, S, W, S, W, W, S])
-        self.assertEqual(html.count(f"border-top:1px solid {newsletter.RULE};\">"), 1,
-                         "a hairline only between the joke and the comic, both white")
+        # intro, menu, stocks, news, tools, papers, xkcd (swapped up onto white), joke, farewell
+        self.assertEqual(cells, [W, S, W, S, W, S, W, S, W])
+        self.assertNotIn(f"border-top:1px solid {newsletter.RULE};\">", html)
 
     def test_xkcd_lands_on_white_without_a_hairline_when_a_section_is_missing(self):
         bare = issue()
@@ -513,10 +512,35 @@ class TestRender(unittest.TestCase):
         self.assertEqual(cells, [W, S, W, S, W, S, W, S])
         self.assertNotIn(f"border-top:1px solid {newsletter.RULE};\">", html)
 
+    def test_comic_stays_after_the_joke_when_that_is_already_white(self):
+        bare = issue()
+        bare.stocks = None  # one section fewer: the comic lands on white as it is
+        self.assertEqual(newsletter.section_order(bare)[-2:], ["joke", "comic"])
+
+    def test_without_a_joke_to_swap_with_the_comic_is_forced_white(self):
+        bare = issue()
+        bare.joke = bare.stocks = None  # the comic would land on a shaded row
+        html = newsletter.html(bare, "x")
+        cells = re.findall(r'<td style="padding:[^"]*background:(#[0-9a-f]{6});', html)
+        W, S = newsletter.WHITE, newsletter.SHADE
+        # intro, menu, news, tools, papers, xkcd (forced white, hairline), farewell
+        self.assertEqual(cells, [W, S, W, S, W, W, S])
+        self.assertIn(f"border-top:1px solid {newsletter.RULE};\">", html)
+
+    def test_unpublished_menu_gets_a_placeholder_section(self):
+        bare = issue()
+        bare.menu = None
+        link = "https://gn.foodbycoor.dk/lautrupbjerg-6/da/ugemenu"
+        html, text = newsletter.html(bare, "x"), newsletter.text(bare, "x")
+        self.assertIn(f"Canteen menu · week {bare.week}", html)
+        self.assertIn(f'Next week\'s menu isn\'t published yet: see <a href="{link}"', html)
+        self.assertIn(f"  Next week's menu isn't published yet: see {link}", text)
+        self.assertEqual(newsletter.section_order(bare)[0], "menu")
+
     def test_text_has_the_same_order(self):
         text = newsletter.text(issue(), "x")
         heads = ("== CANTEEN MENU, WEEK 49", "== STOCKS", "== AI & TECH NEWS", "== AI TOOLS",
-                 "== ML PAPERS", "== JOKE", "== XKCD")
+                 "== ML PAPERS", "== XKCD", "== JOKE")
         order = [text.index(h) for h in heads]
         self.assertEqual(order, sorted(order))
         self.assertIn("[VEGAN] Lentil dal", text)
