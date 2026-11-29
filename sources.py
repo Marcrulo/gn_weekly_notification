@@ -14,7 +14,7 @@ import sys
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 TIMEOUT = 30
@@ -182,7 +182,10 @@ def _first_sentence(text: str) -> str:
 
 
 def _hf_papers(seen: set, today: date) -> list[Paper]:
-    year, week, _ = today.isocalendar()
+    # The newsletter goes out on Sunday, but GitHub's cron can start it a day or
+    # two late. Use the week of the latest Sunday (today, if it is one).
+    sunday = today - timedelta(days=(today.weekday() + 1) % 7)
+    year, week, _ = sunday.isocalendar()
     week = f"{year}-W{week:02d}"
     items = _get_json(PAPERS_URL.format(week=week))
     found = []

@@ -73,11 +73,29 @@ class TestNoRepeats(Stubbed):
         items = [{"paper": {"id": pid, "title": pid, "summary": "S. T.", "upvotes": up}}
                  for pid, up in (("a", 5), ("b", 50), ("c", 20), ("d", 10))]
         self.stub(lambda url: items)
-        found = sources.papers({"b"}, today=date(2026, 11, 20), count=2)
+        found = sources.papers({"b"}, today=date(2026, 11, 22), count=2)
         self.assertEqual([p.id for p in found], ["c", "d"])
         self.assertEqual(found[0].summary, "S.")
         self.assertEqual(found[0].url, "https://arxiv.org/abs/c")
         self.assertEqual(found[0].list_url, "https://huggingface.co/papers/week/2026-W47")
+
+    def test_papers_use_the_week_of_the_latest_sunday(self):
+        urls = []
+        self.stub(lambda url: urls.append(url) or [])
+        for day, week in ((22, "W47"), (23, "W47"), (24, "W47"), (29, "W48")):
+            sources.papers(set(), today=date(2026, 11, day))  # Sun, Mon, Tue, Sun
+            hf = [u for u in urls if "huggingface" in u][-1]
+            self.assertIn(f"week=2026-{week}", hf, f"2026-11-{day}")
+
+    def test_papers_late_monday_run_uses_sundays_week(self):
+        # GitHub's cron can start Sunday's 22:05 UTC send hours late, on Monday.
+        # The new ISO week has no papers yet, so Sunday's week is the right one.
+        urls = []
+        self.stub(lambda url: urls.append(url) or
+                  [{"paper": {"id": "a", "title": "A", "summary": "S.", "upvotes": 1}}])
+        [paper] = sources.papers(set(), today=date(2026, 11, 23))  # a Monday
+        self.assertIn("week=2026-W47", urls[0])
+        self.assertEqual(paper.list_url, "https://huggingface.co/papers/week/2026-W47")
 
     def test_comic_skips_seen_numbers(self):
         def fake(url):
