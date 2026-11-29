@@ -9,16 +9,26 @@ Send a test to yourself only (does not touch history.json):
 
 Send to the list (SMTP_PASSWORD is the only thing not in this repo):
     python notify.py
+
+Review before sending (what the approval workflow does):
+    python notify.py --save-draft draft.pickle --to you@example.com   # preview
+    python notify.py --from-draft draft.pickle                        # the approved send
+The second step sends exactly the issue that was previewed: nothing is
+fetched or written again.
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import html as html_lib
 import os
+import pickle
+import re
 import smtplib
 import sys
 from email.message import EmailMessage
+from datetime import date
 from email.utils import formataddr, parseaddr
 from pathlib import Path
 
@@ -35,6 +45,10 @@ MAIL_FROM = SMTP_USER  # Gmail rewrites From to the authenticated account anyway
 
 # One person per line; '#' starts a comment. Edit this file to change the list.
 RECIPIENTS_FILE = Path(__file__).resolve().parent / "recipients.txt"
+
+# An approved draft older than this is refused: a Sunday issue approved on
+# Wednesday would be stale (wrong week, old share price).
+MAX_DRAFT_AGE_DAYS = 2
 
 # ---------------------------------------------------------------------------
 
@@ -136,6 +150,37 @@ def send_each(mails: list[tuple[str, str, str, str, str]],
             server.send_message(mail)
 
 
+# --- Drafts ----------------------------------------------------------------
+
+
+def save_draft(issue: newsletter.Issue, path: Path | str) -> None:
+    Path(path).write_bytes(pickle.dumps(issue))
+
+
+def load_draft(path: Path | str, today: date | None = None) -> newsletter.Issue:
+    """The issue that was previewed and approved. Only ever a file this repo's
+    own workflow wrote (pickle runs code from what it loads)."""
+    issue = pickle.loads(Path(path).read_bytes())
+    age = ((today or date.today()) - issue.when).days
+    if age > MAX_DRAFT_AGE_DAYS:
+        raise SystemExit(f"Refusing to send: the draft is from {issue.when}, {age} days ago "
+                         f"(more than {MAX_DRAFT_AGE_DAYS}). Build a new one.")
+    return issue
+
+
+def preview_banner(text: str, html: str, review_url: str | None) -> tuple[str, str]:
+    """Mark a preview mail as one, with a link to where it is approved."""
+    where = f" Approve or reject it here: {review_url}" if review_url else ""
+    text = f"[PREVIEW - not sent to the list yet.{where}]\n\n{text}"
+    link = (f' <a href="{html_lib.escape(review_url)}" style="color:#5b3a00;font-weight:bold;">'
+            f"Approve or reject it here</a>." if review_url else "")
+    banner = ('<div style="background:#ffe08a;color:#3d2a00;padding:12px 16px;'
+              'font-family:Arial,sans-serif;font-size:14px;text-align:center;">'
+              f"<b>PREVIEW</b> - not sent to the list yet.{link}</div>")
+    html = re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + banner, html, count=1)
+    return text, html
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true", help="print the plain-text mail instead of sending")
@@ -146,7 +191,16 @@ def main(argv: list[str] | None = None) -> int:
         help="send to this address instead of recipients.txt (repeatable; for testing). "
         "Does not record anything in history.json.",
     )
+    parser.add_argument("--save-draft", metavar="PATH",
+                        help="also save the issue to PATH, and mark the mail as a preview "
+                        "(needs --to; records nothing)")
+    parser.add_argument("--from-draft", metavar="PATH",
+                        help="send the issue saved with --save-draft instead of building a new one")
     args = parser.parse_args(argv)
+    if args.save_draft and not args.to:
+        parser.error("--save-draft is a preview: give --to with your own address")
+    if args.save_draft and args.from_draft:
+        parser.error("--save-draft and --from-draft do not go together")
 
     # --to is for testing: those addresses only, matched to a name from
     # recipients.txt where one is listed there.
@@ -157,8 +211,17 @@ def main(argv: list[str] | None = None) -> int:
         check_allowed([address for _, address in to])
 
     history = sources.load_history()
-    issue = newsletter.gather(history)
+    if args.from_draft:
+        issue = load_draft(args.from_draft)
+        print(f"Sending the approved draft from {issue.when}.")
+    else:
+        issue = newsletter.gather(history)
+    if args.save_draft:
+        save_draft(issue, args.save_draft)
+        print(f"Saved the draft to {args.save_draft}.")
     subject = newsletter.subject(issue)
+    if args.save_draft:
+        subject = f"[Preview] {subject}"
 
     preview_name = to[0][0] if to else ""
     if args.html_out:
@@ -176,10 +239,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{RECIPIENTS_FILE.name} has no addresses - nothing to send.", file=sys.stderr)
         return 1
 
-    send_each([
-        (name, address, subject, newsletter.text(issue, name), newsletter.html(issue, name))
-        for name, address in to
-    ], images=newsletter.images(issue))
+    def render(name: str) -> tuple[str, str]:
+        text, html = newsletter.text(issue, name), newsletter.html(issue, name)
+        if args.save_draft:
+            text, html = preview_banner(text, html, os.environ.get("REVIEW_URL"))
+        return text, html
+
+    send_each([(name, address, subject, *render(name)) for name, address in to],
+              images=newsletter.images(issue))
     print(f"Sent '{subject}' to {len(to)} recipient(s).")
 
     # Only a send to the real list counts as "used": a --to test run must not

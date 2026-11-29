@@ -3,6 +3,13 @@ name: "AI-fred test send (Marcus only)"
 # A full, real run of the newsletter - live sources, Bonsai on the runner, a
 # real mail - that only ever goes to one address. Manual only: no schedule.
 #
+# With a review step, as the real send will have:
+#   1. draft:  builds the issue, mails a [Preview] with a link to this run,
+#              and saves the issue as an artifact.
+#   2. send:   waits for approval on the `newsletter-review` environment
+#              (Settings > Environments). Approve = the saved issue is mailed
+#              exactly as previewed, nothing rebuilt. Reject = nothing is sent.
+#
 # Uses --to, so history.json is not touched: a test does not use up next
 # Sunday's joke, papers or comic. notify.py's ALLOWED_RECIPIENTS would refuse
 # any other address anyway.
@@ -14,7 +21,7 @@ env:
   TEST_RECIPIENT: "marcus.presutti.eu@gmail.com"
 
 jobs:
-  send:
+  draft:
     runs-on: ubuntu-latest
     permissions:
       contents: read  # never commits anything
@@ -56,12 +63,45 @@ jobs:
             || { echo "$OLLAMA_MODEL is not available"; exit 1; }
 
       # Timed, so the log shows how long Bonsai takes on this runner.
-      - name: Build and send to ${{ env.TEST_RECIPIENT }}
+      - name: Build, save the draft and mail a preview to ${{ env.TEST_RECIPIENT }}
         env:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-        run: time python notify.py --to "$TEST_RECIPIENT"
+          REVIEW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: time python notify.py --save-draft draft.pickle --to "$TEST_RECIPIENT"
+
+      - name: Keep the draft for the send job
+        uses: actions/upload-artifact@v4
+        with:
+          name: draft
+          path: draft.pickle
+          retention-days: 7
 
       # If AI-fred fell back to his template words, this shows why.
       - name: Ollama log
         if: always()
         run: tail -n 50 "$RUNNER_TEMP/ollama.log" || true
+
+  send:
+    needs: draft
+    runs-on: ubuntu-latest
+    # The pause: GitHub holds this job until a required reviewer approves it.
+    environment: newsletter-review
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the approved draft
+        uses: actions/download-artifact@v4
+        with:
+          name: draft
+
+      # No model, no fetching: the issue you approved, as it was.
+      - name: Send the approved draft to ${{ env.TEST_RECIPIENT }}
+        env:
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+        run: python notify.py --from-draft draft.pickle --to "$TEST_RECIPIENT"

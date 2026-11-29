@@ -377,5 +377,38 @@ class TestRender(unittest.TestCase):
         self.assertEqual(history, {"jokes": [1, 7], "papers": ["2611.12345"], "xkcd": [329]})
 
 
+class TestDrafts(unittest.TestCase):
+    def path(self):
+        handle = tempfile.NamedTemporaryFile(suffix=".pickle", delete=False)
+        handle.close()
+        self.addCleanup(os.remove, handle.name)
+        return handle.name
+
+    def test_draft_round_trips_exactly(self):
+        path = self.path()
+        notify.save_draft(issue(), path)
+        loaded = notify.load_draft(path, today=date(2026, 11, 22))
+        self.assertEqual(newsletter.html(loaded, "Dr. Bott"), newsletter.html(issue(), "Dr. Bott"))
+        self.assertEqual(loaded.comic.image, b"PNGDATA")
+
+    def test_draft_accepted_two_days_late_refused_after(self):
+        path = self.path()
+        notify.save_draft(issue(), path)  # built Sunday 22 Nov
+        notify.load_draft(path, today=date(2026, 11, 24))
+        with self.assertRaises(SystemExit):
+            notify.load_draft(path, today=date(2026, 11, 25))
+
+    def test_preview_is_marked_and_links_to_review(self):
+        text, html = notify.preview_banner("Hi", newsletter.html(issue(), "x"),
+                                           "https://github.com/o/r/actions/runs/1")
+        self.assertTrue(text.startswith("[PREVIEW"))
+        self.assertIn("actions/runs/1", text)
+        self.assertRegex(html, r'<body[^>]*><div[^>]*><b>PREVIEW</b>.*href="https://github.com/o/r/actions/runs/1"')
+
+    def test_preview_needs_to(self):
+        with self.assertRaises(SystemExit):
+            notify.main(["--save-draft", "x.pickle"])
+
+
 if __name__ == "__main__":
     unittest.main()
