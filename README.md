@@ -2,7 +2,12 @@
 
 A weekly newsletter, mailed every Sunday by **AI-fred** 🧐 — an absurdly
 polite butler of a robot — to everyone in `recipients.txt`. It goes out on
-Sunday evening and opens the coming week (the subject names that week). Each
+Sunday evening and opens the coming week (the subject names that week). A
+week counts as over on Saturday morning: run Monday to Friday, an issue is for
+the current week; run Saturday or Sunday, it is for the week starting the next
+Monday. So a Sunday run that GitHub only gets to on Monday still finds the
+right week. In the canteen menu, one
+day is tagged FISH and one VEGGIE, judged by each day's main dish. Each
 issue holds:
 
 1. **A greeting and a short, generic intro from AI-fred**, addressed to each reader by name

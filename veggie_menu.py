@@ -80,6 +80,74 @@ class Week:
     def days_with(self, tag: str) -> list[Day]:
         return [d for d in self.days if tag in d.tags]
 
+    def highlights(self) -> dict[str, str]:
+        """Day name -> FISH or VEGGIE: the one fish day and the one veggie day.
+
+        Judged by each day's main (first) dish. The canteen's own tags count
+        most, then words in the dish title; ties go to the earlier day. The
+        fish day is picked first, and the veggie day is never the same day.
+        A tag is only given where something points to it, so a week with no
+        fish at all gets no FISH day.
+        """
+        fish = _best(self.days, _fish_score)
+        rest = [d for d in self.days if d is not fish]
+        veggie = _best(rest, _veggie_score)
+        out = {}
+        if fish:
+            out[fish.name] = "FISH"
+        if veggie:
+            out[veggie.name] = "VEGGIE"
+        return out
+
+
+FISH_WORDS = ("fish", "cod", "salmon", "tuna", "shrimp", "prawn", "mussel", "plaice",
+              "haddock", "pollock", "saithe", "hake", "trout", "herring", "mackerel",
+              "seafood", "crab", "lobster", "squid", "scampi", "clam", "tilapia",
+              "sea bass", "catfish", "halibut", "sardine", "anchov", "catch of the day",
+              "sushi", "ceviche", "pangasius", "redfish", "flounder", "sole", "oyster",
+              "scallop", "octopus", "calamari")
+MEAT_WORDS = ("chicken", "pork", "beef", "veal", "lamb", "duck", "turkey", "bacon", "ham",
+              "sausage", "meatball", "porchetta", "chorizo", "mince", "steak", "kebab",
+              "salami", "pepperoni", "schnitzel", "burger", "moussaka", "bolognese",
+              "tikka", "brisket", "ribs", "meat", "goulash", "carbonara", "prosciutto",
+              "pulled", "confit", "venison", "frikadelle")
+
+
+def _has(title: str, words: tuple[str, ...]) -> bool:
+    text = title.lower()
+    return any(re.search(r"\b" + re.escape(w), text) for w in words)
+
+
+def _fish_score(day: Day) -> int:
+    if not day.dishes:
+        return 0
+    main = day.dishes[0]
+    if "FISH DAY" in main.tags:
+        return 4
+    if _has(main.title, FISH_WORDS):
+        return 3
+    if "FISH DAY" in day.tags:
+        return 2
+    return 1 if any(_has(d.title, FISH_WORDS) for d in day.dishes[1:]) else 0
+
+
+def _veggie_score(day: Day) -> int:
+    if not day.dishes:
+        return 0
+    main = day.dishes[0]
+    if {"VEGAN", "VEGETARIAN"} & set(main.tags):
+        return 3
+    meaty = _has(main.title, MEAT_WORDS + FISH_WORDS)
+    if re.search(r"\b(vegan|vegetarian|veggie|plant[- ]based)\b", main.title, re.I) and not meaty:
+        return 2
+    return 1 if not meaty else 0
+
+
+def _best(days: list[Day], score) -> Day | None:
+    scored = [(score(d), -i, d) for i, d in enumerate(days)]
+    top = max(scored, key=lambda t: t[:2], default=None)
+    return top[2] if top and top[0] > 0 else None
+
 
 def fetch(active_week: int = 1, url: str = MENU_URL, timeout: int = 30,
           attempts: int = 4) -> str:
@@ -189,20 +257,27 @@ def get_week(active_week: int = 1, url: str = MENU_URL) -> Week:
     return parse(fetch(active_week=active_week, url=url))
 
 
-def next_monday(today: date | None = None) -> date:
-    """The Monday of the coming week. On a Monday, that means seven days out."""
+def target_monday(today: date | None = None) -> date:
+    """The Monday of the week an issue made on `today` is about.
+
+    A week is over on Saturday morning: Monday to Friday it is the week we are
+    in, Saturday and Sunday the one starting next Monday. So a Sunday run that
+    GitHub only gets to on Monday still finds the same week.
+    """
     today = today or date.today()
+    if today.weekday() < 5:
+        return today - timedelta(days=today.weekday())
     return today + timedelta(days=7 - today.weekday())
 
 
 def get_upcoming_week(url: str = MENU_URL, today: date | None = None) -> Week:
-    """Return the week starting on the next Monday, whichever tab holds it.
+    """Return the week target_monday() picks, whichever tab holds it.
 
     Which tab that is depends on the day the job runs, and the site rolls the
     tabs over at some point during the week - so ask for the date rather than
     assuming a tab number.
     """
-    target = next_monday(today)
+    target = target_monday(today)
     tried = []
     for active_week in (1, 0):
         week = get_week(active_week=active_week, url=url)

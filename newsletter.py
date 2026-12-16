@@ -14,11 +14,12 @@ import random
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from html import escape
 
 import llm
 import sources
+import veggie_menu
 
 AUTHOR = "AI-fred"
 EMOJI = "🧐"  # AI-fred's monocle; guaranteed to appear at least once
@@ -64,14 +65,14 @@ class Issue:
 
     @property
     def week(self) -> int:
-        """The week this issue opens. It goes out on Sunday evening, so that is
-        the week starting the next day, not the ISO week the Sunday belongs to."""
+        """The week this issue is about: the current one Monday to Friday, the
+        next one from Saturday (see veggie_menu.target_monday)."""
         return self.monday.isocalendar()[1]
 
     @property
     def monday(self) -> date:
-        """The Monday after `when` (tomorrow, on the scheduled Sunday run)."""
-        return self.when + timedelta(days=7 - self.when.weekday())
+        """That week's Monday (tomorrow, on the scheduled Sunday run)."""
+        return veggie_menu.target_monday(self.when)
 
 
 def gather(history: dict[str, list], today: date | None = None) -> Issue:
@@ -153,9 +154,9 @@ Write three pieces, in that voice, new every week - never reuse a stock line:
   The sections are the canteen menu for the coming week, a few share prices, AI
   and tech news, new AI tools, popular machine learning papers this week, a
   joke and a comic strip.
-- farewell: two or three sentences, under 60 words. The newsletter arrives on
-  Sunday evening and a new working week begins tomorrow, Monday - this mail is
-  the first thing of that week. Send the reader off into the week ahead with a
+- farewell: two or three sentences, under 60 words. The newsletter normally
+  arrives on Sunday evening, just before the working week begins; the facts
+  below say when this one is sent and which week it is for. Send the reader off into the week ahead with a
   gracious, slightly overwrought wish for it to go splendidly. Do not speak of
   the week as over or of a weekend ahead. Do not sign it; the signature is
   added.
@@ -189,8 +190,13 @@ WORDS_SCHEMA = {
 
 
 def facts(issue: Issue, mood: str | None = None) -> str:
-    lines = [f"Sent: {issue.when:%A %d %B %Y}, in the evening. "
-             f"On Monday {issue.monday:%d %B}, week {issue.week} begins.",
+    if issue.monday > issue.when:
+        sent = (f"Sent: {issue.when:%A %d %B %Y}, in the evening. "
+                f"On Monday {issue.monday:%d %B}, week {issue.week} begins.")
+    else:
+        sent = (f"Sent: {issue.when:%A %d %B %Y}. "
+                f"It is week {issue.week}, which began on Monday {issue.monday:%d %B}.")
+    lines = [sent,
              f"Your mood this week: {mood or random.choice(MOODS)}"]
     # Deliberately nothing about the stock, papers, comic or joke: the intro is
     # meant to be generic, and what the model is not told it cannot misquote.
@@ -317,9 +323,11 @@ def _menu_text(issue: Issue) -> list[str]:
     if not m:
         return [f"== CANTEEN MENU, WEEK {issue.week} ({MENU_PLACE}) ==", f"  {MENU_MISSING} {MENU_LINK}"]
     out = [f"== CANTEEN MENU, WEEK {m.number} ({MENU_PLACE}) =="]
+    tags = m.highlights()
     for day in m.days:
-        out.append(f"  {day.name} {day.date:%d/%m}" if day.date else f"  {day.name}")
-        out += [f"    - {'[' + '/'.join(d.tags) + '] ' if d.tags else ''}{d.title}" for d in day.dishes]
+        tag = f" [{tags[day.name]}]" if day.name in tags else ""
+        out.append((f"  {day.name} {day.date:%d/%m}" if day.date else f"  {day.name}") + tag)
+        out += [f"    - {d.title}" for d in day.dishes]
     return out + [f"  Full menu: {MENU_LINK}"]
 
 
@@ -450,16 +458,15 @@ def _papers_html(papers: list[sources.Paper]) -> str:
 
 MENU_PLACE = "Lautrupbjerg 6"
 MENU_LINK = "https://gn.foodbycoor.dk/lautrupbjerg-6/da/ugemenu"
-# The canteen's own tags, as small badges: background, text.
-TAG_COLORS = {"VEGAN": ("#e7f4ea", "#1d6b34"), "VEGETARIAN": ("#eef3e2", "#4f6b1d"),
-              "FISH DAY": ("#e5eff7", "#1d4f6b")}
+# The day tags from veggie_menu.Week.highlights(), as small badges: background, text.
+TAG_COLORS = {"VEGGIE": ("#2e8b47", "#ffffff"), "FISH": ("#2f6fb3", "#ffffff")}
 
 
 def _badge(tag: str) -> str:
     background, color = TAG_COLORS.get(tag, ("#eeeeee", "#555555"))
     return (f'<span style="display:inline-block;background:{background};color:{color};'
-            f'font-size:10px;font-weight:700;letter-spacing:.04em;padding:1px 6px;'
-            f'border-radius:4px;white-space:nowrap;">{escape(tag)}</span> ')
+            f'font-size:10px;font-weight:700;letter-spacing:.06em;padding:2px 8px;'
+            f'border-radius:10px;white-space:nowrap;">{escape(tag)}</span> ')
 
 
 def _menu_missing_html() -> str:
@@ -469,16 +476,20 @@ def _menu_missing_html() -> str:
 
 def _menu_html(m) -> str:
     rows = []
+    tags = m.highlights()
     for i, day in enumerate(m.days):
         stamp = f" {day.date:%d/%m}" if day.date else ""
+        badge = (f'<div style="padding-top:4px;">{_badge(tags[day.name])}</div>'
+                 if day.name in tags else "")
         dishes = "".join(
             f'<div style="font-size:14px;line-height:1.45;color:{BODY};padding:1px 0;">'
-            f'{"".join(_badge(t) for t in d.tags)}{escape(d.title)}</div>' for d in day.dishes)
+            f'{escape(d.title)}</div>' for d in day.dishes)
         border = f"border-top:1px solid {RULE};" if i else ""
         rows.append(
             f'<tr><td valign="top" width="92" style="{border}padding:8px 8px 8px 0;font-size:12px;'
             f'font-weight:700;color:{INK};letter-spacing:.04em;text-transform:uppercase;">'
-            f'{escape(day.name[:3])}<span style="color:{MUTED};font-weight:400;">{stamp}</span></td>'
+            f'{escape(day.name[:3])}<span style="color:{MUTED};font-weight:400;">{stamp}</span>'
+            f'{badge}</td>'
             f'<td valign="top" style="{border}padding:7px 0;">{dishes}</td></tr>')
     return (f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">'
             f'{"".join(rows)}</table>'

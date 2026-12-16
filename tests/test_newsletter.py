@@ -327,6 +327,51 @@ class TestMenu(unittest.TestCase):
         self.assertEqual([d.name for d in week.days_with("FISH DAY")], ["Friday"])
         self.assertTrue(week.days[0].dishes[0].title.startswith("Risotto with mushrooms"))
 
+    def test_one_fish_day_and_one_veggie_day(self):
+        for name, fish, veggie in (("week35", "Thursday", "Wednesday"),
+                                   ("week36", "Friday", "Monday")):
+            week = veggie_menu.parse((self.FIXTURES / f"{name}.html").read_text(encoding="utf-8"))
+            self.assertEqual(week.highlights(), {fish: "FISH", veggie: "VEGGIE"}, name)
+
+    def test_highlights_are_judged_by_the_main_dish(self):
+        D, Day = veggie_menu.Dish, veggie_menu.Day
+        week = veggie_menu.Week("", "", None, [
+            Day("Monday", None, [D("Chicken curry"), D("Vegan chili", ["VEGAN"])]),
+            Day("Tuesday", None, [D("Baked salmon with rice"), D("Pasta")]),
+            Day("Wednesday", None, [D("Lentil stew", ["VEGAN"]), D("Pork")]),
+            Day("Thursday", None, [D("Mushroom risotto", ["VEGETARIAN"])]),
+            Day("Friday", None, [D("Pork roast"), D("Fish cakes")]),
+        ])
+        # Salmon as the main dish beats fish as a side; the first tagged
+        # veggie main wins over a later one; a vegan side does not count.
+        self.assertEqual(week.highlights(), {"Tuesday": "FISH", "Wednesday": "VEGGIE"})
+
+    def test_catch_of_the_day_is_fish(self):
+        # Week 51 2026: nothing tagged by the canteen; Tuesday's fish is "catch of the day".
+        D, Day = veggie_menu.Dish, veggie_menu.Day
+        week = veggie_menu.Week("", "", None, [
+            Day("Monday", None, [D("Creamy pasta with chicken strips.")]),
+            Day("Tuesday", None, [D("Oven-baked cabbage, potatoes, and mustard sauce. "
+                                    "Catch of the day and beetroots."), D("Falafel")]),
+            Day("Wednesday", None, [D("Braised red cabbage. Sauteed potatoes and pork neck fillet.")]),
+            Day("Thursday", None, [D("Cauliflower curry and roasted sweet potatoes")]),
+            Day("Friday", None, [D("Swedish sausage dish")]),
+        ])
+        self.assertEqual(week.highlights(), {"Tuesday": "FISH", "Thursday": "VEGGIE"})
+
+    def test_no_fish_no_fish_tag(self):
+        D, Day = veggie_menu.Dish, veggie_menu.Day
+        week = veggie_menu.Week("", "", None, [Day("Monday", None, [D("Beef stew")]),
+                                               Day("Tuesday", None, [D("Pork chops")])])
+        self.assertEqual(week.highlights(), {})
+
+    def test_a_week_ends_on_saturday_morning(self):
+        # Week 51 of 2026 is Mon 14 - Sun 20 December.
+        for day in range(14, 19):  # Monday to Friday: this week
+            self.assertEqual(veggie_menu.target_monday(date(2026, 12, day)), date(2026, 12, 14))
+        for day in (19, 20, 21):  # Saturday, Sunday and Monday: week 52
+            self.assertEqual(veggie_menu.target_monday(date(2026, 12, day)), date(2026, 12, 21))
+
     def test_mixed_case_mentions_are_not_tags(self):
         week = veggie_menu.parse((self.FIXTURES / "week35.html").read_text(encoding="utf-8"))
         self.assertEqual(week.days[2].dishes[1].tags, [])
@@ -543,13 +588,16 @@ class TestRender(unittest.TestCase):
                  "== ML PAPERS", "== XKCD", "== JOKE")
         order = [text.index(h) for h in heads]
         self.assertEqual(order, sorted(order))
-        self.assertIn("[VEGAN] Lentil dal", text)
+        self.assertIn("  Monday 30/11 [VEGGIE]\n    - Lentil dal", text)
+        self.assertIn("  Friday 04/12 [FISH]\n    - Cod", text)
         self.assertIn("3,424 stars on GitHub", text)
 
     def test_menu_news_and_tools_render(self):
         html = newsletter.html(issue(), "x")
-        self.assertIn(">VEGAN</span> Lentil dal", html)
-        self.assertIn(">FISH DAY</span> Cod", html)
+        self.assertRegex(html, r">Mon<span[^>]*> 30/11</span><div[^>]*><span[^>]*>VEGGIE</span>")
+        self.assertRegex(html, r">Fri<span[^>]*> 04/12</span><div[^>]*><span[^>]*>FISH</span>")
+        self.assertEqual((html.count(">VEGGIE</span>"), html.count(">FISH</span>")), (1, 1))
+        self.assertNotIn(">VEGAN</span>", html)
         self.assertIn("Claude &lt;5&gt; ships", html)
         self.assertIn("example.com &middot;", html)
         self.assertIn('href="https://news.ycombinator.com/item?id=41"', html)
@@ -590,6 +638,13 @@ class TestRender(unittest.TestCase):
         text = newsletter.facts(issue(), mood="calm")
         self.assertIn("Sunday 22 November 2026, in the evening", text)
         self.assertIn("On Monday 23 November, week 48 begins", text)
+
+    def test_a_late_monday_run_is_still_for_that_week(self):
+        late = issue()
+        late.when = date(2026, 11, 23)  # the Sunday run, started by GitHub on Monday
+        self.assertEqual(late.week, 48)
+        self.assertIn("It is week 48, which began on Monday 23 November",
+                      newsletter.facts(late, mood="calm"))
 
     def test_record_appends_what_was_sent(self):
         history = newsletter.record(issue(), {"jokes": [1], "papers": [], "xkcd": []})
